@@ -22,6 +22,7 @@ from .test_player_arguments import event
 def song(song_id=1, ds=14, indexes=(3,), *, newest=False):
     return Song(song_id=song_id, song_name=f'Song {song_id}', type='DX',
                 version_str=list(DX_VERSION.values())[-1] if newest else DX_VERSION['镜'],
+                isnew=newest,
                 difficulties=[Difficulties(level_index=index, level='14', level_value=ds, notes=Notes(tap=1))
                               for index in range(max(indexes) + 1)])
 
@@ -117,12 +118,30 @@ class UpstreamRiseTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertNotIn(3, [row.level_index for row in rows])
 
-    def test_only_current_version_goes_into_new_pool_and_previous_version_is_not_dropped(self):
+    def test_standard_old_and_new_charts_go_into_their_respective_pools(self):
         songs = [song(1), song(2, newest=True)]
         old, _ = self.recommend(songs, [], kind='SD')
         new, _ = self.recommend(songs, [], kind='DX')
         self.assertEqual({row.song_id for row in old}, {1})
         self.assertEqual({row.song_id for row in new}, {2})
+
+
+    def test_recommendations_follow_catalogue_flags_across_a_version_change(self):
+        overdose = song(11911, newest=True).model_copy(
+            update={'song_name': 'Overdose', 'version_str': 'maimai でらっくす CiRCLE'}
+        )
+        previous = song(11848, newest=True)
+        old_with_same_version_label = song(10001).model_copy(
+            update={'version_str': previous.version_str}
+        )
+        utage = song(100001, newest=True)
+        songs = [overdose, previous, old_with_same_version_label, utage]
+
+        old, _ = self.recommend(songs, [], kind='SD')
+        new, _ = self.recommend(songs, [], kind='DX')
+
+        self.assertEqual({row.song_id for row in old}, {10001})
+        self.assertEqual({row.song_id for row in new}, {11848, 11911})
 
 
 class UpstreamCompletionTest(unittest.IsolatedAsyncioTestCase):

@@ -330,10 +330,10 @@ def get_rise_score_list(
     baseline = min(item.ra for item in info) if len(info) >= capacity else 0
     best = {(item.song_id, item.level_index): item for item in info}
     target_rise = max(score or 1, 1)
-    newest_version = list(plate_to_dx_version.values())[-1]
     music: List[RiseScore] = []
     for song in mai.total_list.filter(level=level if level is not None else ...):
-        if song.song_id >= 100000 or (song.version_str == newest_version) != (type == 'DX'):
+        # 分组沿用合并曲库的标记，避免用单个版本名判断新曲池。
+        if song.song_id >= 100000 or song.isnew != (type == 'DX'):
             continue
         for index in song.selected_difficulties:
             difficulty = song.difficulties[index]
