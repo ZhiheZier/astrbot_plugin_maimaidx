@@ -318,6 +318,10 @@ def _rise_rank_path(theme: Theme, rate: str) -> Path:
     return path
 
 
+# PRiSM PLUS 仍计入国服「我要上分」的 B15，不改变其他功能的当前版本定义。
+_RISE_NEW_VERSIONS = CURRENT_DX_VERSIONS | {DX_VERSION["彩"]}
+
+
 def get_rise_score_list(
     old_records: DefaultDict[int, Dict[int, float]],
     type: str, 
@@ -342,7 +346,7 @@ def get_rise_score_list(
     target_rise = max(score or 1, 1)
     music: List[RiseScore] = []
     for song in mai.total_list:
-        if song.song_id >= 100000 or (song.version_str in CURRENT_DX_VERSIONS) != (type == 'DX'):
+        if song.song_id >= 100000 or (song.version_str in _RISE_NEW_VERSIONS) != (type == 'DX'):
             continue
         for difficulty in song.difficulties:
             if level is not None and difficulty.level != level:

@@ -2,6 +2,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from PIL import Image
@@ -13,7 +14,7 @@ from ..libraries import maimaidx_player_score as scores
 from ..libraries.maimaidx_music import SongList, mai
 from ..libraries.maimaidx_resources import SOURCE_PACKS
 from .test_help_image import command_decorators
-from .test_upstream_158 import song
+from .test_upstream_158 import chart, song
 
 
 class CircleVersionTest(unittest.IsolatedAsyncioTestCase):
@@ -44,14 +45,39 @@ class CircleVersionTest(unittest.IsolatedAsyncioTestCase):
             (DX_VERSION['彩'], False), (DX_VERSION['丸'], True), (DX_VERSION['丸'], True),
         ])
 
-    def test_rise_selects_both_circle_versions_and_only_those_versions(self):
-        for key in ('丸', '廻', '彩'):
-            track = song()
-            track.version_str = DX_VERSION[key]
-            with patch.object(mai, 'total_list', SongList([track])):
-                for pool in ('SD', 'DX'):
-                    rows, _ = scores.get_rise_score_list({}, pool, [])
-                    self.assertEqual(bool(rows), (key != '彩') == (pool == 'DX'))
+    def test_rise_new_pool_includes_prism_plus_and_both_circle_versions(self):
+        for key, expected_pool in (('鏡', 'SD'), ('彩', 'DX'), ('丸', 'DX'), ('廻', 'DX')):
+            with self.subTest(version=key):
+                track = song()
+                track.version_str = DX_VERSION[key]
+                with patch.object(mai, 'total_list', SongList([track])):
+                    for pool in ('SD', 'DX'):
+                        rows, _ = scores.get_rise_score_list({}, pool, [])
+                        self.assertEqual(bool(rows), pool == expected_pool)
+
+    async def test_rise_report_uses_b15_cutoff_for_prism_plus(self):
+        track = song(10122, ds=13.5)
+        track.version_str = DX_VERSION['彩']
+        sd = [chart(20000 + n, 250) for n in range(35)]
+        dx = [chart(21000 + n, 300) for n in range(15)]
+        user = SimpleNamespace(charts=SimpleNamespace(sd=sd, dx=dx))
+        draw = AsyncMock(return_value=Image.new('RGBA', (1, 1)))
+        with (
+            patch.object(mai, 'total_list', SongList([track])),
+            patch.object(scores, 'get_player_b50_userinfo', AsyncMock(return_value=user)),
+            patch.object(scores, 'get_plate', AsyncMock(return_value=[])),
+            patch.object(scores, 'tricolor_gradient', return_value=Image.new('RGBA', (1, 1))),
+            patch.object(scores, 'DrawScore', return_value=SimpleNamespace(draw_rise=draw)),
+            patch.object(scores, 'image_to_base64', return_value='test-image'),
+        ):
+            await scores.rise_score_data(None, username='Alice', level='14', score=3)
+
+        draw.assert_awaited_once()
+        old_rows, old_cutoff, new_rows, new_cutoff = draw.await_args.args
+        self.assertEqual((old_cutoff, new_cutoff), (250, 300))
+        self.assertFalse(old_rows)
+        self.assertEqual({row.song_id for row in new_rows}, {10122})
+        self.assertTrue(all(row.ra - new_cutoff == 3 for row in new_rows))
 
     def test_rank_names_match_case_sensitive_assets(self):
         for rate, filename in [('d', 'D'), ('sss', 'SSS'), ('ssp', 'SSp'), ('sssp', 'SSSP')]:
