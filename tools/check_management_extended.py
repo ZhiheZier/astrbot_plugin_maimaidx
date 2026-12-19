@@ -45,6 +45,32 @@ def check_activity_timestamps(page):
     assert page.locator('.activity-line').evaluate_all('items => items.every(item => item.scrollWidth <= item.clientWidth + 1)'), 'activity header overflow'
 
 
+def check_limit_toolbar(page):
+    query = page.locator('#extra-search button[type=submit]').bounding_box()
+    settings = page.locator('#extra-limit-settings').bounding_box()
+    assert abs(query['y'] - settings['y']) <= 1, 'limit toolbar buttons wrapped onto separate rows'
+    assert settings['x'] >= query['x'] + query['width'] + 8, 'limit toolbar buttons touch'
+
+
+def check_tunnel_spacing(page):
+    form = page.locator('.tunnel-form')
+    assert form.evaluate('item => parseFloat(getComputedStyle(item).rowGap) >= 16'), 'tunnel form lost row spacing'
+    fields = form.locator(':scope > label').all()
+    boxes = [field.bounding_box() for field in fields]
+    columns = 2
+    for index, box in enumerate(boxes):
+        if index % columns:
+            previous = boxes[index - 1]
+            assert abs(box['y'] - previous['y']) <= 1, 'tunnel fields are not in two columns'
+            assert box['x'] >= previous['x'] + previous['width'] + 12, 'tunnel columns touch'
+        if index >= columns:
+            previous = boxes[index - columns]
+            assert box['y'] >= previous['y'] + previous['height'] + 16, 'tunnel fields touch vertically'
+        assert fields[index].locator('input').evaluate('item => item.scrollWidth <= item.clientWidth + 1'), 'tunnel input overflows'
+    generate = form.get_by_role('button', name='生成连接脚本', exact=True).bounding_box()
+    assert generate['y'] >= max(box['y'] + box['height'] for box in boxes) + 16, 'generate button touches fields'
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
@@ -327,6 +353,7 @@ def main():
             page.locator('#notice').wait_for(state='hidden', timeout=5000)
             page.locator('#tab-more').click()
             page.locator('#extra-tab-tunnel').click()
+            check_tunnel_spacing(page)
             page.locator('#tunnel-server').fill('ubuntu@server.example')
             page.locator('#tunnel-bridge').fill('172.18.0.1')
             page.locator('#tunnel-source').fill('172.18.0.2')
@@ -376,7 +403,7 @@ def main():
             assert not page.locator('#manage-notice').is_visible(), 'generation error leaked into page banner'
             page.locator('#tunnel-server').fill('ubuntu@server.example')
             assert not generation_notice.is_visible(), 'editing did not clear obsolete generation error'
-            for width in (390, 320):
+            for width in (430, 390, 320):
                 page.set_viewport_size({'width': width, 'height': 844})
                 page.locator('#sidebar-toggle').click()
                 assert not page.locator('#task-sidebar').is_visible()
@@ -391,7 +418,15 @@ def main():
                         page.locator('#tab-more').click()
                         page.locator(f'#extra-tab-{key}').click()
                     page.wait_for_timeout(150); check_layout(page)
+                    if key == 'limits':
+                        check_limit_toolbar(page)
+                        page.locator('#extra-limit-settings').click()
+                        page.locator('#extra-dialog[open]').wait_for()
+                        check_layout(page)
+                        page.locator('#extra-dialog-close').click()
                     if key == 'tunnel':
+                        check_tunnel_spacing(page)
+                        page.screenshot(path=str(args.output / f'tunnel-form-{width}.png'), full_page=True)
                         page.locator('#tunnel-server').fill('ubuntu@server.example')
                         page.locator('#tunnel-bridge').fill('172.18.0.1')
                         page.locator('#tunnel-source').fill('172.18.0.2')

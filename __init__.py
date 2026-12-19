@@ -376,8 +376,8 @@ DX_VERSION: Dict[str, str] = {
     "镜": "maimai でらっくす PRiSM",
     "鏡": "maimai でらっくす PRiSM",
     "彩": "maimai でらっくす PRiSM PLUS",
-    # "丸": "maimai でらっくす CiRCLE"
-    # "": "maimai でらっくす CiRCLE PLUS"
+    "丸": "maimai でらっくす CiRCLE",
+    "廻": "maimai でらっくす CiRCLE PLUS",
 }
 DX_CN_VERSION: Dict[str, tuple] = {
     "舞萌DX": ("熊&华", "maimai でらっくす"),
@@ -387,7 +387,10 @@ DX_CN_VERSION: Dict[str, tuple] = {
     "舞萌DX 2024": ("双&宴", "maimai でらっくす BUDDiES"),
     "舞萌DX 2025": ("鏡", "maimai でらっくす PRiSM"),
     "舞萌DX 2026": ("彩", "maimai でらっくす PRiSM PLUS"),
+    "舞萌DX 2027": ("丸&廻", DX_VERSION["丸"]),
 }
+# 国服同一代可对应两个日服版本，不能只取 DX_VERSION 的最后一项。
+CURRENT_DX_VERSIONS = frozenset(DX_VERSION[key] for key in next(reversed(DX_CN_VERSION.values()))[0].split("&"))
 ALL_VERSION: List[str] = list(dict.fromkeys(DX_VERSION.values()))
 VERSION_MAP = {
     "真": ([SD_VERSION["真"], SD_VERSION["初"]], "真"),
@@ -418,8 +421,8 @@ VERSION_MAP = {
     "镜": ([DX_VERSION["镜"]], "镜"),
     "鏡": ([DX_VERSION["鏡"]], "鏡"),
     "彩": ([DX_VERSION["彩"]], "彩"),
-    # "丸": ([DX_VERSION["丸"]], "丸"),
-    # "": ([DX_VERSION["丸"]], "丸")
+    "丸": ([DX_VERSION["丸"]], "丸&廻"),
+    "廻": ([DX_VERSION["丸"]], "丸&廻"),
 }
 PLATE_CN = {"晓": "暁", "樱": "櫻", "堇": "菫", "辉": "輝", "华": "華", "镜": "鏡"}
 # 查分器姓名框 / 牌子标题 → plate_version 素材文件名用字

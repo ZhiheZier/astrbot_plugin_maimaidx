@@ -27,12 +27,12 @@ from ..libraries.maimaidx_update_table import update_plate_table, update_rating_
 
 
 PLATE_TABLE_PATTERN = re.compile(
-    r'^([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉熊華华爽煌舞霸宙星祭祝双宴镜鏡彩])'
+    r'^([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉熊華华爽煌舞霸宙星祭祝双宴镜鏡彩丸廻])'
     r'([極极将舞神者]舞?)$'
 )
 TABLE_REQUEST_PATTERN = re.compile(r'^/?(.+?)完成表\s*([12])?$')
 PLATE_PROGRESS_PATTERN = re.compile(
-    r'^/?([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉舞霸熊華华爽煌星宙祭祝双宴镜鏡彩])'
+    r'^/?([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉舞霸熊華华爽煌星宙祭祝双宴镜鏡彩丸廻])'
     r'([極极将舞神者]舞?)进度(.*)$'
 )
 

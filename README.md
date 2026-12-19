@@ -5,7 +5,7 @@
 
 基于 [AstrBot](https://astrbot.app) 框架的街机音游 **舞萌DX** 查分插件
 
-当前版本：v1.5.10
+当前版本：v1.5.11
 
 移植自 [maimaiDX](https://github.com/Yuri-YuzuChaN/maimaiDX) 项目（原基于 HoshinoBot/NoneBot）
 
@@ -144,7 +144,6 @@ git clone https://github.com/ZhiheZier/astrbot_plugin_maimaidx.git
 解压后将其中的 `mai` 文件夹放入插件数据目录下的 `static` 目录：
 
 - [Cloudreve私人云盘](https://cloud.yuzuchan.moe/f/34s7/Resource%20CN1.55.7z)
-- [onedrive](https://yuzuai-my.sharepoint.com/:u:/g/personal/yuzu_yuzuchan_moe/IQBGKHie6MAaTZy3rME7Q-ruAVKgXDCKROqz5e25KtMeeVY?e=53eC6a)
 - [openlist](https://share.yuzuchan.moe/d/downloads/Resource%20CN1.55.7z?sign=4wMRn_9n6YZiEVV2vELKCEOj9zsgxScnmgtjsEL3C6g=:0)
 
 **② rating 数字增量更新包（CN1.56，可选，覆盖新版底分素材）**
@@ -160,6 +159,13 @@ git clone https://github.com/ZhiheZier/astrbot_plugin_maimaidx.git
 新增曲绘及「鏡」「廻」牌子素材，按压缩包目录覆盖对应静态资源。本插件同时兼容新「鏡」和旧「镜」素材，无需手动改名：
 
 - [Cloudreve 增量资源包](https://cloud.yuzuchan.moe/f/x3f3/Resource%203.1.5%20UPDATE.7z)
+
+**④ 舞萌 DX 2027 牌子增量更新包（上游 3.1.8）**
+
+补充「丸」「廻」牌子素材并更新「牌子条件」说明图。可在「舞萌管理 → 资源」安装「2027 牌子与条件图」，或下载后按包内目录覆盖静态资源。更新曲库和牌子数据后，执行「更新完成表」生成新版底图。
+
+- [Cloudreve 增量资源包](https://cloud.yuzuchan.moe/f/XpTg/Resource%203.1.8%20UPDATE.7z)
+- [OpenList 增量资源包](https://share.yuzuchan.moe/d/downloads/Resource%203.1.8%20UPDATE.7z?sign=3hyc2qz5SRt4W8uRGeXL9BN3u6-bb8z3cr6fGc4RI0o=:0)
 
 > 美术声明：请勿删除绘图设计中的署名。
 
@@ -311,6 +317,7 @@ apt install fonts-wqy-microhei
 - `容错计算 <难度><歌曲ID/别名/名称> [101-/100-/0+]` - 返回各判定达成率图片，包含绝赞八档判定；默认 `101-` 显示相对101%的损失，`100-` 显示基础分损失加绝赞奖励得分，`0+` 显示实际得分。例如 `容错计算 紫799`、`容错计算 紫 799 0+`、`容错计算 Master 歌名 100-`。模式需放在末尾并用空格分隔；支持绿/黄/红/紫/白及英文难度名，难度与歌曲之间可省略空格，重名时返回候选歌曲供选择
 - `<版本><牌子>进度[表] [玩家]` - 查询图形化牌子进度，例如 `晓将进度表 Alice`
 - `<版本><牌子>完成表 [1|2] [玩家]` - 查询完成表；舞系与霸者支持第 1、2 页，例如 `舞神完成表 2 Alice`
+- 舞萌 DX 2027 的「丸」「廻」共用国服曲目列表，分别显示对应的牌子标题，例如 `丸将进度表`、`廻神完成表`。
 - `<等级>定数表` - 查看定数表，支持7至15级，例如 `13+定数表`
 - `<等级>[目标]完成表 [玩家]` - 目标支持 `fc/fc+/ap/ap+/fs/fs+/fdx/fdx+`，兼容 `fcp/app/fsd/fsdp`；例如 `14完成表`、`14ap完成表 Alice`、`14fs+完成表`。仅标记达到所选目标或更高目标的谱面，不再把 FC 当作 AP 已完成
 - `<等级><评价>[分类]进度 [页码] [玩家]` - 查看等级进度，分类可选已完成/未完成/未游玩，例如 `14sss未完成进度 1 Alice`

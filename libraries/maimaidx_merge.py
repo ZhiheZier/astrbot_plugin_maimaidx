@@ -290,7 +290,7 @@ async def merge_music_data(
                 version_str=version_str,
                 version_int=base.version,
                 type=ver_type if ver_type in ('SD', 'DX') else 'DX',
-                isnew=bool(new_version and new_version == base.version),
+                isnew=bool(new_version and new_version // 100 == base.version // 100),
                 difficulties=difficulties,
             )
             if isinstance(base, SongDifficultyUtage):

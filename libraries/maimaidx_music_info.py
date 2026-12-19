@@ -1,12 +1,26 @@
 import copy
 
-from .. import CB_SYNC_MAP, MessageSegment, get_botname, merge_music_file, resolve_plate_asset
+from .. import CB_SYNC_MAP, CURRENT_DX_VERSIONS, MessageSegment, get_botname, merge_music_file, resolve_plate_asset
 from .image import draw_text_with_font_fallback
 from .maimai_best_50 import *
 from .maimaidx_lxns import LxnsError
 from .maimaidx_model import Song
 from .maimaidx_music import mai
 from .maimaidx_rating_table_layout import level_15_height, level_15_position
+
+
+def _draw_version_logo(im, version, position, width=182):
+    try:
+        with Image.open(maimaidir / f'{version}.png') as logo:
+            im.alpha_composite(logo.convert('RGBA').resize((width, 90)), position)
+    except FileNotFoundError:
+        if version not in CURRENT_DX_VERSIONS:
+            raise
+        x, y = position
+        DrawText(ImageDraw.Draw(im), SIYUAN).draw(
+            x + width // 2, y + 45, 19, version.removeprefix('maimai でらっくす '),
+            (90, 95, 190), 'mm', 2, (255, 255, 255, 255),
+        )
 
 
 def newbestscore(song_id: str, lv: int, value: int, bestlist: List[ChartInfo]) -> int:
@@ -63,7 +77,7 @@ async def draw_music_info(
                 player = await get_player_b50_userinfo(qqid=qqid)
             else:
                 player = user
-            if music.version_str == list(plate_to_dx_version.values())[-1]:
+            if music.version_str in CURRENT_DX_VERSIONS:
                 bestlist = player.charts.dx
                 isfull = bool(len(bestlist) == 15)
             else:
@@ -93,7 +107,7 @@ async def draw_music_info(
         im.alpha_composite(Image.open(maimaidir / 'UI_CMN_TabTitle_NewSong.png').resize((249, 120)), (842, 100))
     songbg = Image.open(await music_picture(music.song_id)).resize((242, 242))
     im.alpha_composite(songbg, (133, 197))
-    im.alpha_composite(Image.open(maimaidir / f'{music.version_str}.png').resize((182, 90)), (800, 370))
+    _draw_version_logo(im, music.version_str, (800, 370))
     im.alpha_composite(Image.open(maimaidir / f'{music.type}.png').resize((80, 30)), (295, 410))
 
     title = music.song_name
@@ -193,7 +207,7 @@ async def draw_music_banquet_info(music: Song) -> MessageSegment:
     # cover
     im.alpha_composite(Image.open(await music_picture(music.song_id)).resize((242, 242)), (133, 246))
     # version
-    im.alpha_composite(Image.open(maimaidir / f'{music.version_str}.png').resize((182, 90)), (800, 415))
+    _draw_version_logo(im, music.version_str, (800, 415))
 
     fn.draw(216, p_y - 28, 18, music.kanji or '', anchor='mm')
     title = music.song_name
@@ -283,7 +297,7 @@ async def draw_music_play_data(qqid: Optional[Union[int, str]], music_id: str,
         cover = Image.open(await music_picture(music_id))
         im.alpha_composite(cover.resize((300, 300)), (100, 260))
         im.alpha_composite(Image.open(maimaidir / f'info_{category[music.genre]}.png'), (100, 260))
-        im.alpha_composite(Image.open(maimaidir / f'{music.version_str}.png').resize((183, 90)), (295, 205))
+        _draw_version_logo(im, music.version_str, (295, 205), 183)
         im.alpha_composite(Image.open(maimaidir / f'{music.type}.png').resize((55, 20)), (350, 560))
         
         color = theme.color

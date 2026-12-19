@@ -2,6 +2,7 @@ import random
 import time
 import traceback
 from collections import defaultdict
+from pathlib import Path
 from typing import DefaultDict
 
 import pyecharts.options as opts
@@ -140,13 +141,13 @@ class DrawScore(ScoreBaseImage):
             x = 200 if isdx else 700
             y += 140 if index != 0 else 0
             
-            rate = Image.open(themed_path(self.theme, f'UI_TTR_Rank_{_d.rate}.png')).resize((63, 28))
+            rate = Image.open(_rise_rank_path(self.theme, _d.rate)).resize((63, 28))
             
             self._im.alpha_composite(self._rise[_d.level_index], (x + 30, y))
             self._im.alpha_composite(Image.open(await music_picture(_d.song_id)).resize((80, 80)), (x + 55, y + 40))
             self._im.alpha_composite(Image.open(maimaidir / f'{_d.type.upper()}.png').resize((60, 22)), (x + 240, y + 114))
             if _d.oldrate:
-                oldrate = Image.open(themed_path(self.theme, f'UI_TTR_Rank_{_d.oldrate}.png')).resize((63, 28))
+                oldrate = Image.open(_rise_rank_path(self.theme, _d.oldrate)).resize((63, 28))
                 self._im.alpha_composite(oldrate, (x + 145, y + 82))
             self._im.alpha_composite(rate, (x + 305, y + 82))
             
@@ -308,6 +309,15 @@ class DrawScore(ScoreBaseImage):
         return self._im
 
 
+def _rise_rank_path(theme: Theme, rate: str) -> Path:
+    # 旧素材的加号后缀为小写 p，新素材也可能使用全大写。
+    name = RANK_MAP.get(rate.lower(), rate.upper())
+    path = themed_path(theme, f'UI_TTR_Rank_{name}.png')
+    if name.endswith('p') and not path.is_file():
+        return themed_path(theme, f'UI_TTR_Rank_{name.upper()}.png')
+    return path
+
+
 def get_rise_score_list(
     old_records: DefaultDict[int, Dict[int, float]],
     type: str, 
@@ -330,13 +340,14 @@ def get_rise_score_list(
     baseline = min(item.ra for item in info) if len(info) >= capacity else 0
     best = {(item.song_id, item.level_index): item for item in info}
     target_rise = max(score or 1, 1)
-    newest_version = list(plate_to_dx_version.values())[-1]
     music: List[RiseScore] = []
-    for song in mai.total_list.filter(level=level if level is not None else ...):
-        if song.song_id >= 100000 or (song.version_str == newest_version) != (type == 'DX'):
+    for song in mai.total_list:
+        if song.song_id >= 100000 or (song.version_str in CURRENT_DX_VERSIONS) != (type == 'DX'):
             continue
-        for index in song.selected_difficulties:
-            difficulty = song.difficulties[index]
+        for difficulty in song.difficulties:
+            if level is not None and difficulty.level != level:
+                continue
+            index = difficulty.level_index
             key = song.song_id, index
             best_record = best.get(key)
             old_achievement = (

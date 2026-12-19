@@ -16,6 +16,8 @@ SOURCE_PACKS = (
      'url': 'https://cloud.yuzuchan.moe/f/Jvhl/Resource%20CN1.56%20UPDATE.7z'},
     {'id': 'plates', 'name': '曲绘与牌子素材', 'version': '3.1.5', 'kind': '增量包',
      'url': 'https://cloud.yuzuchan.moe/f/x3f3/Resource%203.1.5%20UPDATE.7z'},
+    {'id': 'plates_2027', 'name': '2027 牌子与条件图', 'version': '3.1.8', 'kind': '增量包',
+     'url': 'https://cloud.yuzuchan.moe/f/XpTg/Resource%203.1.8%20UPDATE.7z'},
 )
 CORE_PICTURES = tuple(
     [f'b50_score_{name}.png' for name in ('basic', 'advanced', 'expert', 'master', 'remaster')]

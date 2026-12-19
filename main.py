@@ -1254,7 +1254,7 @@ class MaimaiDXPlugin(Star):
         async for result in rise_score_handler(event):
             yield result
 
-    @filter.regex(r'^/?([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉舞霸熊華华爽煌星宙祭祝双宴镜鏡彩])([極极将舞神者]舞?)进度.*$')
+    @filter.regex(r'^/?([真超檄橙暁晓桃櫻樱紫菫堇白雪輝辉舞霸熊華华爽煌星宙祭祝双宴镜鏡彩丸廻])([極极将舞神者]舞?)进度.*$')
     @usage_logged
     @requires_resources
     async def plate_process(self, event: AstrMessageEvent):

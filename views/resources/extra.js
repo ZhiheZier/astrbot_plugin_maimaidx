@@ -128,7 +128,7 @@ function renderMeta(data) {
   $('extra-search').hidden = ['cache', 'tunnel'].includes(kind);
   const actions = $('extra-actions'); actions.replaceChildren(); const meta = $('extra-meta'); meta.replaceChildren();
   if (kind === 'tunnel') renderTunnel(data.meta, meta);
-  if (kind === 'limits') actions.append(button('pencil', '限流设置', editLimitSettings));
+  $('extra-limit-settings').hidden = kind !== 'limits';
   if (kind === 'cache') {
     actions.append(button('refresh-cw', '刷新曲库与别名', async () => {if (await post({action: 'refresh_music'})) await load();}),
       button('refresh-cw', '刷新别名', async () => {if (await post({action: 'refresh_aliases'})) await load();}),
@@ -171,6 +171,7 @@ async function load() {
     $('extra-q').placeholder = placeholders[kind] || '';
     $('extra-q').setAttribute('aria-label', placeholders[kind] || '搜索管理记录');
     $('extra-search').dataset.kind = kind;
+    $('extra-limit-settings').hidden = true;
   }
   try {
     const data = await bridge.apiGet('manage/extra', {kind, q: kind === 'cache' ? '' : $('extra-q').value.trim(), source: $('extra-source').value, page});
@@ -341,6 +342,7 @@ for (const [value, title] of Object.entries(titles).filter(([value]) => value !=
   $('extra-tabs').append(item);
 }
 $('extra-search').addEventListener('submit', event => {event.preventDefault(); page = 1; load();});
+$('extra-limit-settings').addEventListener('click', editLimitSettings);
 $('extra-source').addEventListener('change', () => {page = 1; load();}); $('extra-refresh').addEventListener('click', load);
 $('extra-add').addEventListener('click', () => editMapping());
 for (const id of ['extra-dialog-close', 'extra-editor-close']) $(id).addEventListener('click', () => {$('extra-dialog').close(); dialogKind = '';});
