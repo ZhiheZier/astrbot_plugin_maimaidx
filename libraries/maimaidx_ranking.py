@@ -71,6 +71,26 @@ class SongRankingStore:
             await self._load()
             return dict(self._groups.get(scope, {}))
 
+    async def _commit(self, updated):
+        # Keep the lock until the atomic replace finishes, even on command cancellation.
+        task = asyncio.create_task(asyncio.to_thread(self._write, updated))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            self._groups = updated
+            raise
+        self._groups = updated
+
+    async def refresh_name(self, scope: str, qqid: str, name: str) -> bool:
+        async with self._lock:
+            await self._load()
+            members = self._groups.get(scope, {})
+            if not name or qqid not in members or members[qqid] == name:
+                return False
+            await self._commit({**self._groups, scope: {**members, qqid: name}})
+            return True
+
     async def set_member(self, scope: str, qqid: str, name: str, *, joined: bool) -> bool:
         async with self._lock:
             await self._load()
@@ -86,9 +106,7 @@ class SongRankingStore:
                 updated[scope] = members
             else:
                 updated.pop(scope, None)
-            # Publish only after the atomic save succeeds, so a failed opt-out never looks successful.
-            await asyncio.to_thread(self._write, updated)
-            self._groups = updated
+            await self._commit(updated)
             return True
 
     def query_lock(self, scope):

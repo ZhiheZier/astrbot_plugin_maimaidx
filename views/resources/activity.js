@@ -31,7 +31,11 @@ async function load() {
       at.title = at.textContent;
       const status = node('span', 'activity-status', statuses[row.status] || '—'); status.dataset.state = row.status;
       heading.append(at, node('span', 'activity-scope', scopes[row.scope] || ''), status);
-      const detail = [row.actor ? `QQ ${row.actor}` : '', row.group ? `群 ${row.group}` : row.actor ? '私聊' : '', row.bot ? `BOT ${row.bot}` : '', row.duration_ms ? `${row.duration_ms} ms` : ''].filter(Boolean).join(' · ');
+      const official = row.actor?.startsWith('qu_');
+      const detail = [row.adapter || (official ? 'QQ 官方' : row.bot ? 'OneBot（离线）' : ''),
+        official ? row.actor.slice(-8) : row.actor ? `QQ ${row.actor}` : '',
+        row.group ? `群 ${row.group}` : row.actor && !official ? '私聊' : '',
+        row.duration_ms ? `${row.duration_ms} ms` : ''].filter(Boolean).join(' · ');
       item.append(heading, node('div', 'activity-label', row.label));
       if (detail) item.append(node('div', 'activity-detail', detail));
       $('activity-events').append(item);

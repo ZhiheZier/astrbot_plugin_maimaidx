@@ -13,8 +13,10 @@ function enhance(select) {
   button.setAttribute('role', 'combobox'); button.setAttribute('aria-haspopup', 'listbox');
   button.setAttribute('aria-controls', list.id); button.setAttribute('aria-expanded', 'false');
   button.setAttribute('aria-label', select.getAttribute('aria-label') || select.closest('label')?.firstChild?.textContent.trim() || '选择');
-  select.before(wrapper); wrapper.append(select, button, list);
-  select.classList.add('select-native'); select.tabIndex = -1; select.setAttribute('aria-hidden', 'true');
+  // Keep the native field for form values, but let the label activate the custom button.
+  select.before(wrapper); wrapper.append(button, list, select);
+  select.hidden = true;
+  list.addEventListener('click', event => event.preventDefault());
   let current = 0;
   let signature = '';
   let typeahead = '', typedAt = 0;
@@ -31,6 +33,7 @@ function enhance(select) {
     const next = `${select.value}:${select.disabled}:${[...select.options].map(item => item.textContent).join('|')}`;
     if (signature === next) return;
     signature = next; label.textContent = select.selectedOptions[0]?.textContent || '请选择'; button.disabled = select.disabled;
+    button.title = label.textContent;
   }
   function close(focus = false) {
     list.hidden = true; button.setAttribute('aria-expanded', 'false');

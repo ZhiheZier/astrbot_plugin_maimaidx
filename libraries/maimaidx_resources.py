@@ -6,6 +6,7 @@ from pathlib import Path
 from PIL import Image, ImageFont
 
 from .maimaidx_user import Theme
+from .maimaidx_platform import group_key
 
 
 RESOURCE_NOTICE = '绘图资源尚未就绪，请管理员在 AstrBot 插件详情的「舞萌管理 → 资源」页安装或检查资源包。'
@@ -65,7 +66,7 @@ def scan_resources(root: Path):
 def requires_resources(handler):
     @wraps(handler)
     async def wrapped(self, event, *args, **kwargs):
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         resources = getattr(self, 'resources', None)

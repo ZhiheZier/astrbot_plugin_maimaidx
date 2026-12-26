@@ -100,7 +100,10 @@ def main():
         fixture.plugin.activity.record('chat', 'best50', 'B50 查询', 'responded', actor='200', group='456', bot='987', duration_ms=123)
         fixture.plugin.activity.record('resource', 'resource_task', '资源任务完成', 'completed')
         fixture.plugin.nearcade._request = AsyncMock(return_value={'shop': shop()})
+        fixture.client.get_group_list = AsyncMock(return_value=[
+            {'group_id': 200, 'group_name': '舞萌交流群'}, {'group_id': 301, 'group_name': '未订阅群'}])
         await fixture.plugin.song_ranking_store.set_member('987:200', '200', '示例玩家', joined=True)
+        await fixture.plugin.song_ranking_store.set_member('987:301', '555', '另一位玩家', joined=True)
         for qq in range(3000, 3094):
             await fixture.plugin.song_ranking_store.set_member('987:200', str(qq), f'分页玩家 {qq}', joined=True)
         identity, _ = await fixture.make_snapshot()
@@ -112,7 +115,13 @@ def main():
         fixture.plugin.update_notifier.changelog.write_text(
             '## v1.5.8\n### 新功能\n- 当前版本完整更新\n## v1.5.7\n### 修复\n- 上一版本修复\n'
             '## v1.5.6\n### 优化\n- 旧版本优化\n', encoding='utf-8')
-        await fixture.plugin.score_sync.limits.reserve(('qq-test', '987', '200'), 'fetch')
+        await fixture.plugin.score_sync.limits.reserve(identity, 'fetch')
+        await fixture.plugin.score_sync.limits.reserve(identity, 'upload')
+        usage = next(iter(fixture.plugin.score_sync.limits._state.users.values()))
+        usage['fetch'].day = '2000-01-01'
+        usage['upload'].last_at = 0
+        from data.plugins.astrbot_plugin_maimaidx.tests.test_qq_official import adapter
+        fixture.plugin.context.platform_manager.platform_insts.append(adapter('primary')[0])
         write_json(fixture.extra.cache_paths()['merged_music'], [])
         write_json(fixture.extra.cache_paths()['music'], [])
     run(seed())
@@ -127,11 +136,15 @@ def main():
         if endpoint == 'manage/detail':
             return await fixture.extra.detail(params)
         if endpoint == 'manage/activity':
-            return fixture.plugin.activity.listing(params)
+            listing = fixture.plugin.activity.listing(params)
+            await fixture.extra.label_activity(listing['items'])
+            return listing
         if endpoint == 'manage/groups':
-            return fixture.manager.groups(params)
+            return await fixture.manager.groups(params)
         if endpoint == 'manage/group':
             return fixture.manager.change_group(params)
+        if endpoint == 'manage/alias-test':
+            return await fixture.manager.test_alias_push(params)
         if endpoint == 'manage/arcades':
             return await fixture.manager.arcades(params)
         if endpoint == 'manage/arcade':
@@ -189,6 +202,7 @@ def main():
             page.locator('#activity-scopes button[data-scope=chat]').click()
             page.locator('#activity-count').filter(has_text='1 条').wait_for()
             page.locator('#activity-events').get_by_text('B50 查询', exact=True).wait_for()
+            assert 'OneBot · qq-test' in page.locator('#activity-events').inner_text()
             check_activity_timestamps(page)
             page.locator('#activity-scopes button[data-scope=all]').click()
             page.locator('#activity-next').click()
@@ -228,6 +242,33 @@ def main():
             page.screenshot(path=str(args.output / 'custom-select.png'))
             page.get_by_role('listbox').press('End'); page.get_by_role('listbox').press('Enter')
             page.wait_for_function("document.querySelector('#arcades-source').value === 'nearcade'")
+            page.locator('#arcades-body').get_by_text('云端店', exact=False).first.wait_for()
+            page.locator('#arcades-subscribed').check()
+            page.locator('#pane-arcades:not([aria-busy])').wait_for()
+            assert page.locator('#arcades-subscribed').is_checked()
+            assert not page.locator('#arcades-filter-options').is_visible()
+            assert page.locator('#arcades-body button').count() == 1
+            assert page.locator('#arcades-search').evaluate('el => el.clientHeight < 50 && el.scrollWidth <= el.clientWidth + 1')
+            def pick_group(label):
+                page.get_by_role('combobox', name='筛选群', exact=True).click()
+                page.locator('#arcades-filter-options [role=option]').filter(has_text=label).first.click()
+                page.locator('#pane-arcades:not([aria-busy])').wait_for()
+
+            pick_group('未订阅群')
+            assert page.locator('#arcades-body button').count() == 0
+            pick_group('舞萌交流群')
+            assert page.locator('#arcades-group').input_value() == '200'
+            assert page.locator('#arcades-subscribed').is_checked()
+            page.locator('#arcades-search').screenshot(path=str(args.output / 'arcades-filter.png'))
+            pick_group('全部群')
+            assert not page.locator('#arcades-subscribed').is_checked()
+            assert not page.locator('#arcades-group').input_value()
+            pick_group('手动输入')
+            page.locator('#arcades-group').fill('200')
+            page.locator('#arcades-group').press('Enter')
+            page.locator('#pane-arcades:not([aria-busy])').wait_for()
+            page.locator('#arcades-clear').click()
+            page.locator('#pane-arcades:not([aria-busy])').wait_for()
             page.locator('#arcades-body button').first.click()
             box = page.locator('#arcade-group').bounding_box(); button = page.locator('#arcade-subscribe').bounding_box()
             assert abs((box['y'] + box['height']) - (button['y'] + button['height'])) <= 2, 'subscription button misaligned'
@@ -237,15 +278,31 @@ def main():
             page.locator('#extra-add').click()
             page.locator('#mapping-local').fill('123'); page.locator('#mapping-alias').fill('mml'); page.locator('#mapping-shop').fill('456')
             page.get_by_role('button', name='查询店铺机台', exact=True).click()
+            page.get_by_role('button', name='选择机台', exact=True).wait_for()
+            page.locator('#extra-dialog').screenshot(path=str(args.output / 'mapping-local.png'))
             page.get_by_role('button', name='选择机台', exact=True).click()
             page.get_by_role('button', name='保存映射', exact=True).click()
             page.locator('#extra-dialog').wait_for(state='hidden')
             page.locator('#extra-body').get_by_text('123[mml]=456:456000', exact=True).wait_for()
             page.screenshot(path=str(args.output / 'extra-mappings.png'))
+            page.locator('#extra-source-label .select-toggle').click()
+            page.locator('#extra-source-options [role=option]').filter(has_text='nearcade').click()
+            page.locator('#extra-add').click()
+            assert not page.locator('#mapping-shop').count()
+            page.locator('#extra-dialog').screenshot(path=str(args.output / 'mapping-cloud.png'))
+            page.set_viewport_size({'width': 320, 'height': 844})
+            page.locator('#extra-dialog').screenshot(path=str(args.output / 'mapping-mobile.png'))
+            check_layout(page)
+            page.locator('#extra-dialog-close').click()
+            page.set_viewport_size({'width': 1440, 'height': 1000})
             page.locator('#tab-players').click()
             assert not page.locator('#extra-tabs').is_visible()
             assert page.locator('#tab-players').get_attribute('aria-selected') == 'true'
-            page.locator('#extra-body').get_by_text('游戏 userId：12345').wait_for()
+            page.locator('#extra-head').get_by_text('游戏 userId', exact=True).wait_for()
+            page.locator('#extra-body td:nth-child(2)').filter(has_text='12345').wait_for()
+            assert '12345' not in page.locator('#extra-body td:first-child').first.inner_text()
+            page.locator('#extra-table-wrap').screenshot(path=str(args.output / 'players-table.png'))
+            page.locator('#extra-body').get_by_text('OneBot · qq-test').wait_for()
             assert page.locator('.player-authorization').evaluate("item => {const [a,b] = [...item.children].map(child => getComputedStyle(child)); return a.fontSize === b.fontSize && a.color === b.color && a.fontWeight === b.fontWeight;}")
             page.locator('#extra-body').get_by_role('button', name='编辑玩家设置').click()
             page.get_by_role('combobox', name='绘图主题', exact=True).click()
@@ -274,10 +331,26 @@ def main():
                 check_layout(page)
                 page.screenshot(path=str(args.output / f'extra-{key}.png'))
                 if key == 'rankings':
+                    page.locator('#extra-body tr').first.wait_for()
+                    assert '987' not in page.locator('#extra-body').inner_text()
+                    assert '示例玩家' not in page.locator('#extra-body').inner_text()
+                    page.locator('#extra-body button').first.click()
+                    assert '987' not in page.locator('#extra-confirm-message').inner_text()
+                    assert '示例玩家' not in page.locator('#extra-confirm-message').inner_text()
+                    page.locator('#extra-confirm button[value=cancel]').click()
                     page.locator('#extra-pages input').fill('3')
                     page.locator('#extra-pages').get_by_role('button', name='跳转', exact=True).click()
                     page.locator('#extra-pages .page-summary').filter(has_text='3 / 4 页').wait_for()
                     page.screenshot(path=str(args.output / 'rankings-pagination.png'), full_page=True)
+                    page.get_by_role('combobox', name='筛选群', exact=True).click()
+                    page.locator('#ranking-group-options [role=option]').filter(has_text='301').click()
+                    page.locator('#extra-pages .page-summary').filter(has_text='1 / 1 页').wait_for()
+                    assert page.locator('#extra-body tr').count() == 1
+                    assert '555' in page.locator('#extra-body').inner_text()
+                    page.locator('#extra-content').screenshot(path=str(args.output / 'ranking-filter.png'))
+                    page.get_by_role('combobox', name='筛选群', exact=True).click()
+                    page.locator('#ranking-group-options [role=option]').filter(has_text='全部群').click()
+                    page.locator('#extra-pages .page-summary').filter(has_text='1 / 4 页').wait_for()
                 if key == 'pc':
                     page.get_by_role('button', name='查看快照成绩', exact=True).click()
                     page.locator('.extra-detail-table tbody tr').first.wait_for()
@@ -289,10 +362,24 @@ def main():
                     page.screenshot(path=str(args.output / 'extra-pc-detail.png'))
                     page.locator('#extra-dialog-close').click()
                 if key == 'limits':
-                    page.get_by_role('button', name='重置额度', exact=True).click()
+                    page.locator('#extra-body tr').filter(has_text='测试玩家').wait_for()
+                    assert page.locator('#extra-body tr').count() == 1
+                    assert page.locator('#extra-body .quota-value').count() == 2
+                    fetch = page.get_by_role('button', name='重置官方取数额度', exact=True)
+                    upload = page.get_by_role('button', name='重置查分器上传额度', exact=True)
+                    assert fetch.is_enabled() and upload.is_enabled()
+                    assert '今日 0 /' in page.locator('#extra-body .quota-value').first.inner_text()
+                    fetch.click()
                     page.locator('#extra-confirm-input').fill('重置额度')
                     page.locator('#extra-confirm button[value=confirm]').click()
-                    page.locator('#extra-body').get_by_text('暂无匹配记录').wait_for()
+                    page.locator('#extra-body [data-quota-idle]').wait_for()
+                    assert fetch.is_visible() and fetch.is_disabled() and upload.is_enabled()
+                    usage = next(iter(fixture.plugin.score_sync.limits._state.users.values()))
+                    usage['upload'].day = '2000-01-01'
+                    page.locator('#extra-refresh').click()
+                    page.wait_for_function("document.querySelectorAll('#extra-body [data-quota-idle]').length === 2")
+                    assert upload.is_visible() and upload.is_disabled()
+                    page.locator('#extra-content').screenshot(path=str(args.output / 'quota-idle.png'))
                 if key == 'cache':
                     assert not page.locator('#extra-search').is_visible()
                     assert page.locator('#extra-refresh').is_visible()
@@ -316,6 +403,15 @@ def main():
                     page.screenshot(path=str(args.output / 'notice-full-preview.png'))
                     page.locator('#extra-dialog-close').click()
                     fixture.client.send_group_forward_msg.assert_not_awaited()
+                    platform = page.locator('#notice-platform')
+                    toggle = page.get_by_role('combobox', name='发送平台')
+                    for value in ('primary', 'qq-test'):
+                        toggle.click()
+                        page.locator('#notice-platform-options [role=option]').filter(has_text=value).click()
+                        assert platform.input_value() == value
+                        assert not platform.is_visible()
+                        assert toggle.get_attribute('aria-expanded') == 'false'
+                        assert not page.locator('#notice-platform-options').is_visible()
                     page.locator('#notice-group').fill('200')
                     page.get_by_role('button', name='发送到指定群', exact=True).click()
                     page.locator('#extra-confirm-input').fill('200')
@@ -447,7 +543,10 @@ def main():
                     if key == 'rankings':
                         page.locator('#extra-pages-top').scroll_into_view_if_needed()
                         page.screenshot(path=str(args.output / f'pagination-top-{width}.png'))
-                page.locator('#tab-arcades').click(); page.locator('#arcades-body button').first.click()
+                page.locator('#tab-arcades').click()
+                check_layout(page)
+                page.locator('#arcades-search').screenshot(path=str(args.output / f'arcades-filter-{width}.png'))
+                page.locator('#arcades-body button').first.click()
                 box = page.locator('#arcade-group').bounding_box(); button = page.locator('#arcade-subscribe').bounding_box()
                 assert abs((box['y'] + box['height']) - (button['y'] + button['height'])) <= 2
                 page.screenshot(path=str(args.output / f'subscription-alignment-{width}.png'))
@@ -457,12 +556,78 @@ def main():
             resource_state.update(busy=True, job={'phase': 'rebuilding', 'title': '生成定数表和完成表', 'message': '正在等待绘图结束并生成表格', 'events': []})
             page.locator('#tab-resources').click()
             page.locator('#job-phase').filter(has_text='生成中').wait_for()
-            task = page.locator('.task-summary').bounding_box()
+            assert page.locator('#task-sidebar > section').count() == 1
+            assert page.locator('#task-sidebar .activity-section').is_visible()
+            assert page.locator('.resource-overview #job-details').is_visible()
+            assert not page.locator('#task-sidebar progress').count()
             progress = page.locator('#progress').bounding_box()
             message = page.locator('#job-message').bounding_box()
-            assert progress['y'] - message['y'] - message['height'] < 25, 'task progress separated from message'
-            assert task['height'] < 400, 'task summary stretched to content height'
-            page.screenshot(path=str(args.output / 'task-sidebar.png'), full_page=True)
+            assert 0 <= progress['y'] - message['y'] - message['height'] < 25
+            page.screenshot(path=str(args.output / 'log-sidebar.png'), full_page=True)
+            from data.plugins.astrbot_plugin_maimaidx.tests.test_qq_official import adapter, event, group_key
+            group = 'A' * 32
+            fixture.plugin.context.platform_manager.platform_insts.append(adapter('secondary')[0])
+            fixture.client.get_group_list = AsyncMock(return_value=[{'group_id': 200}])
+            fixture.plugin.enabled_groups.add(group_key(event(group=group)))
+            from data.plugins.astrbot_plugin_maimaidx.libraries.maimaidx_platform import player_key, official_bot_key
+            player = 'B' * 32
+            fixture.plugin.activity.record('chat', 'best50', 'B50 查询', 'responded',
+                                           actor=player_key(event(sender=player)), bot=official_bot_key('primary'))
+            page.set_viewport_size({'width': 320, 'height': 844})
+            page.locator('#tab-groups').click()
+            page.locator('#groups-protocol .select-toggle').click()
+            assert page.locator('#groups-protocol [role=option]').all_text_contents() == [
+                '全部机器人', 'OneBot · qq-test', 'QQ 官方 WS · primary', 'QQ 官方 WS · secondary']
+            page.screenshot(path=str(args.output / 'robot-options-mobile.png'))
+            page.locator('#groups-protocol [role=option]').filter(has_text='primary').click()
+            page.locator('#groups-q').fill(group)
+            page.locator('#groups-q').press('Enter')
+            page.locator('#groups-body').get_by_text(group, exact=True).wait_for()
+            assert 'qg_' not in page.locator('#groups-body').inner_text()
+            assert page.locator('#groups-body').get_by_role('switch', name=f'{group} 别名推送').count()
+            page.locator('#groups-body').get_by_role('button', name='测试推送').click()
+            assert page.locator('#alias-test-platform').input_value() == 'primary'
+            page.locator('#alias-test-dialog').screenshot(path=str(args.output / 'alias-test-mobile.png'))
+            page.locator('#alias-test-dialog').get_by_text('取消').click()
+            check_layout(page)
+            page.set_viewport_size({'width': 1440, 'height': 1000})
+            page.locator('#groups-q').fill('200')
+            page.locator('#groups-protocol .select-toggle').click()
+            page.locator('#groups-protocol [role=option]').filter(has_text='qq-test').click()
+            page.locator('#groups-body').get_by_text('200', exact=True).wait_for()
+            page.locator('#pane-groups').screenshot(path=str(args.output / 'group-protocol.png'))
+            page.locator('#groups-body').get_by_role('button', name='测试推送').click()
+            assert page.locator('#alias-test-platform').input_value() == 'qq-test'
+            page.locator('#alias-test-song').fill('1')
+            fixture.plugin.resources = type('Resources', (), {'render_available': False})()
+            fixture.client.send_group_forward_msg.reset_mock()
+            page.locator('#alias-test-send').click()
+            page.locator('#alias-test-dialog').wait_for(state='hidden', timeout=5000)
+            page.locator('#manage-notice').filter(has_text='已向指定群发送别名测试').wait_for()
+            fixture.client.send_group_forward_msg.assert_awaited_once()
+            assert fixture.client.send_group_forward_msg.await_args.kwargs['group_id'] == 200
+            page.set_viewport_size({'width': 320, 'height': 844})
+            page.locator('#tab-players').click()
+            page.locator('#extra-protocol .select-toggle').click()
+            page.locator('#extra-protocol [role=option]').filter(has_text='primary').click()
+            page.locator('#extra-q').fill(player)
+            page.locator('#extra-q').press('Enter')
+            page.locator('#extra-body tr').filter(has_text=player).wait_for()
+            assert 'qu_' not in page.locator('#extra-body').inner_text()
+            check_layout(page)
+            page.locator('#tab-arcades').click()
+            page.locator('#arcades-body button').first.click()
+            page.locator('#arcade-group-section .select-toggle').click()
+            page.locator('#arcade-platform-options [role=option]').filter(has_text='primary').click()
+            page.locator('#arcade-group').fill(group)
+            page.locator('#arcade-subscribe').click()
+            page.locator('#arcade-subscribe').filter(has_text='取消订阅').wait_for()
+            page.locator('#arcade-subscribers').filter(has_text=group).wait_for()
+            assert 'qg_' not in page.locator('#arcade-subscribers').inner_text()
+            page.locator('#arcade-group-section .select-toggle').click()
+            page.locator('#arcade-platform-options [role=option]').filter(has_text='secondary').click()
+            assert page.locator('#arcade-subscribe').inner_text() == '订阅'
+            check_layout(page)
             assert not errors, errors
             browser.close()
         print('Extended management E2E passed: existing management flows, HTTP clipboard fallback, SSH script generation/copy and desktop/mobile layouts.')

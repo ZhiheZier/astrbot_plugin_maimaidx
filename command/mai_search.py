@@ -7,6 +7,7 @@ import astrbot.api.message_components as Comp
 
 from astrbot.api.event import AstrMessageEvent
 
+from ..libraries.maimaidx_platform import group_key, player_key
 from .. import is_reply_enabled
 from ..command.mai_base import (
     append_theme_source_tip,
@@ -100,7 +101,7 @@ async def search_music_handler(event: AstrMessageEvent):
         return
     
     if len(result) == 1:
-        pic = await draw_music_info(result.random(), event.get_sender_id())
+        pic = await draw_music_info(result.random(), player_key(event))
         chain = convert_message_segment_to_chain(pic)
         if is_reply_enabled():
             chain.insert(0, Comp.Reply(id=event.message_obj.message_id))
@@ -156,7 +157,7 @@ async def search_bpm_handler(event: AstrMessageEvent):
         yield event.plain_result('歌曲数据未加载，请稍后再试或联系管理员')
         return
     
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     # group_id 在 AstrBotMessage 中已经是字符串，直接使用
     if group_id and group_id in guess.Group:
         yield event.plain_result('本群正在猜歌，不要作弊哦~')
@@ -203,7 +204,7 @@ async def search_artist_handler(event: AstrMessageEvent):
         yield event.plain_result('歌曲数据未加载，请稍后再试或联系管理员')
         return
     
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     # group_id 在 AstrBotMessage 中已经是字符串，直接使用
     if group_id and group_id in guess.Group:
         yield event.plain_result('本群正在猜歌，不要作弊哦~')
@@ -248,7 +249,7 @@ async def search_charter_handler(event: AstrMessageEvent):
         yield event.plain_result('歌曲数据未加载，请稍后再试或联系管理员')
         return
     
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     # group_id 在 AstrBotMessage 中已经是字符串，直接使用
     if group_id and group_id in guess.Group:
         yield event.plain_result('本群正在猜歌，不要作弊哦~')
@@ -341,7 +342,7 @@ async def search_alias_song_handler(event: AstrMessageEvent):
         else:
             music = mai.total_list.by_id(str(alias_data[0].SongID))
             if music:
-                pic = await draw_music_info(music, event.get_sender_id())
+                pic = await draw_music_info(music, player_key(event))
                 chain = convert_message_segment_to_chain(pic)
                 chain.insert(0, Comp.Plain('您要找的是不是：'))
                 if is_reply_enabled():
@@ -354,7 +355,7 @@ async def search_alias_song_handler(event: AstrMessageEvent):
     
     # id
     if name.isdigit() and (music := mai.total_list.by_id(name)):
-        pic = await draw_music_info(music, event.get_sender_id())
+        pic = await draw_music_info(music, player_key(event))
         chain = convert_message_segment_to_chain(pic)
         chain.insert(0, Comp.Plain('您要找的是不是：'))
         if is_reply_enabled():
@@ -365,7 +366,7 @@ async def search_alias_song_handler(event: AstrMessageEvent):
     if search_id := re.search(r'^id([0-9]*)$', name, re.IGNORECASE):
         music = mai.total_list.by_id(search_id.group(1))
         if music:
-            pic = await draw_music_info(music, event.get_sender_id())
+            pic = await draw_music_info(music, player_key(event))
             chain = convert_message_segment_to_chain(pic)
             chain.insert(0, Comp.Plain('您要找的是不是：'))
             if is_reply_enabled():
@@ -379,7 +380,7 @@ async def search_alias_song_handler(event: AstrMessageEvent):
         yield event.plain_result(error_msg)
         return
     elif len(result) == 1:
-        pic = await draw_music_info(result.random(), event.get_sender_id())
+        pic = await draw_music_info(result.random(), player_key(event))
         chain = convert_message_segment_to_chain(pic)
         chain.insert(0, Comp.Plain('您要找的是不是：'))
         if is_reply_enabled():
@@ -417,7 +418,7 @@ async def query_chart_handler(event: AstrMessageEvent):
         yield event.plain_result(f'未找到ID为「{id}」的乐曲')
         return
     
-    pic = await draw_music_info(music, event.get_sender_id())
+    pic = await draw_music_info(music, player_key(event))
     chain = convert_message_segment_to_chain(pic)
     append_theme_source_tip(chain, pic)
     if is_reply_enabled():

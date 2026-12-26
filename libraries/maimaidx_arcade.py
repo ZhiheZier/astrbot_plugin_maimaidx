@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Union
 
 import aiohttp
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from .maimaidx_platform import subscription_id
 
 from .. import arcades_json, loga
 from .maimaidx_music import writefile
@@ -32,13 +33,18 @@ class Arcade(BaseModel):
     id: str
     alias: List[str]
     group_aliases: Dict[str, List[str]] = Field(default_factory=dict)
-    group: List[int]
+    group: List[Union[int, str]]
     person: int
     by: str
     time: str
     status: str = '营业'
     game_attendance: Dict[str, ArcadeAttendance] = Field(default_factory=dict)
     game_machine_counts: Dict[str, int] = Field(default_factory=dict)
+
+    @field_validator('group')
+    @classmethod
+    def normalize_groups(cls, groups):
+        return [subscription_id(group) for group in groups]
 
     def aliases_for(self, group_id=None):
         scoped = self.group_aliases.get(str(group_id), []) if group_id is not None else []
@@ -157,7 +163,7 @@ class ArcadeList(List[Arcade]):
                 return True
         return False
     
-    def group_in_arcade(self, group_id: int, arcadeName: str) -> bool:
+    def group_in_arcade(self, group_id: int | str, arcadeName: str) -> bool:
         """是否已订阅该机厅"""
         for arcade in self:
             if arcadeName == arcade.name:
@@ -165,7 +171,7 @@ class ArcadeList(List[Arcade]):
                     return True
         return False
     
-    def group_subscribe_arcade(self, group_id: int) -> List[Arcade]:
+    def group_subscribe_arcade(self, group_id: int | str) -> List[Arcade]:
         """已订阅机厅"""
         arcade_list = []
         for arcade in self:
@@ -356,7 +362,7 @@ async def update_alias(arcadeName: str, aliasName: str, add_del: bool):
     return msg
 
 
-async def subscribe(group_id: int, arcadeName: str, sub: bool):
+async def subscribe(group_id: int | str, arcadeName: str, sub: bool):
     """订阅机厅，`sub` 等于 `True` 为订阅，`False` 为取消订阅"""
     change = False
     arcade_list = match_arcades(arcade.total, arcadeName, group_id)
@@ -369,14 +375,14 @@ async def subscribe(group_id: int, arcadeName: str, sub: bool):
                 msg = f'该群已订阅机厅：{_arcade.name}'
             else:
                 _arcade.group.append(group_id)
-                msg = f'群：{group_id} 已添加订阅机厅：{_arcade.name}'
+                msg = f'群：{group_id} 已添加订阅机厅：{_arcade.name}' if isinstance(group_id, int) else f'本群已订阅机厅：{_arcade.name}'
                 change = True
         else:
             if group_id not in _arcade.group:
                 msg = f'该群未订阅机厅：{_arcade.name}，无需取消订阅'
             else:
                 _arcade.group.remove(group_id)
-                msg = f'群：{group_id} 已取消订阅机厅：{_arcade.name}'
+                msg = f'群：{group_id} 已取消订阅机厅：{_arcade.name}' if isinstance(group_id, int) else f'本群已取消订阅机厅：{_arcade.name}'
                 change = True
     else:
         msg = f'未找到机厅：{arcadeName}'

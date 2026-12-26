@@ -61,6 +61,15 @@ class HelpCatalogueTest(unittest.TestCase):
             self.assertTrue(entry.command)
             self.assertTrue(entry.description)
 
+    def test_openid_command_matches_help(self):
+        entry = next(entry for entry in entries() if 'maimai_identity' in entry.handlers)
+        self.assertEqual(entry.command, '查看openid')
+        _, pattern = command_decorators()['maimai_identity']
+        for command in (entry.command, '/查看openid', '查看 OPENID', '/查看 OpenID'):
+            self.assertRegex(command, pattern)
+        for command in ('舞萌身份', '查看openid 123'):
+            self.assertNotRegex(command, pattern)
+
     def test_help_routes_are_separate_and_accept_any_english_case(self):
         for handler, aliases in (('maimaidxhelp', ('帮助maimaidx', 'helpmaimaidx')),
                                  ('maihelp', ('maihelp',))):

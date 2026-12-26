@@ -8,11 +8,7 @@
 .resource-toolbar{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:20px 0 0}
 .resource-location{min-width:0;flex:1}.resource-location .path-line{margin-top:2px}.path-line code{min-width:0}
 .task-column{align-self:start;position:sticky;top:20px;max-height:calc(100vh - 40px);overflow:auto;padding-bottom:20px}
-.task-column .section-heading{margin-bottom:14px}.task-column h3{margin:9px 0 6px}
-.job-message{min-height:0;line-height:1.7;margin-bottom:14px}
-.task-column progress{display:block;margin-top:0}
-.task-column .log-title{margin-top:22px;padding-top:16px}
-#events-empty{margin:10px 0 0}.events{margin-top:10px}
+.events{margin-top:10px}
 @media(max-width:850px){.task-column{position:static;max-height:none}.events{display:block}}
 @media(max-width:480px){
   .page-header{flex-wrap:nowrap;gap:10px}.identity{gap:9px}.brand-icon{width:25px;height:25px}
@@ -24,11 +20,34 @@
 .console-content{min-width:0}.workspace{display:block}
 .console-layout[data-sidebar-collapsed=true]{grid-template-columns:minmax(0,1fr)}
 .task-column{padding:22px 0 20px 22px;max-height:max(200px,calc(100vh - 210px));scrollbar-gutter:stable}
-.task-summary{padding-bottom:19px;border-bottom:1px solid var(--line)}
-.task-summary .section-heading{margin-bottom:10px}.task-summary .source-note{margin:0}
-.task-column #job-title{font-size:13px;font-weight:600}.task-column #job-message{font-size:12px}
-.task-column .progress-info{margin-top:6px}.task-column .events{margin-top:10px}
-.activity-section{padding-top:18px}.activity-section .section-heading{margin-bottom:10px}
+.activity-section .section-heading{margin-bottom:10px}
+#job-details{grid-column:1/-1;min-width:0;font-size:12px;line-height:1.6}
+.resource-overview #job-details{margin-top:14px}
+.job-info{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.job-info .phase{background:var(--accent-soft);color:var(--accent);font-weight:600}
+.job-info .phase[data-state=failed]{color:var(--danger)}
+#job-message{min-width:0;overflow-wrap:anywhere}
+#job-message:empty,#progress-percent:empty{display:none}
+#job-details .progress-info{align-items:center;gap:10px;margin:0 0 0 auto;font-size:12px}
+#progress-percent{color:var(--accent)}
+#progress{display:block;margin:8px 0 4px;height:6px;background:var(--line)}
+#progress::-webkit-progress-bar{background:var(--line)}
+#progress:indeterminate{appearance:none;background:linear-gradient(var(--accent),var(--accent)) 0 0/32% 100% no-repeat var(--line);animation:resource-transfer 1.35s ease-in-out infinite alternate}
+#progress:indeterminate::-webkit-progress-bar{background:transparent}
+@keyframes resource-transfer{to{background-position:100% 0}}
+@media(prefers-reduced-motion:reduce){#progress:indeterminate{animation:none}}
+.package-main{display:flex;align-items:center;gap:14px;min-width:0}
+.package-main #progress{flex:0 1 220px;min-width:40px;margin:0}
+.package-main .package-name{flex:0 0 auto;max-width:100%}
+.package-actions:has(#job-actions button:not([hidden])) .download-button{display:none}
+#job-actions:not(:has(button:not([hidden]))){display:none}
+@media(max-width:520px){
+  .package-main{gap:6px}
+  .package-main #progress{flex-basis:72px;min-width:32px}
+  .package-main:has(#progress:not([hidden])) .package-name{max-width:calc(100% - 38px)}
+}
+#job-details details{margin-top:8px}
+#job-details summary{font-size:11px;color:var(--muted)}
 .activity-scopes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;background:var(--surface);padding:3px;border-radius:4px}
 .activity-scopes button{border-color:transparent;background:transparent;border-radius:3px;min-height:29px;font-size:11px;padding:4px}
 .activity-scopes button[aria-pressed=true]{background:var(--bg);border-color:var(--line);color:var(--accent);font-weight:600}
@@ -41,4 +60,4 @@
 .activity-label{font-size:12px;line-height:1.7;margin-top:4px;overflow-wrap:anywhere}
 .activity-detail{font-size:10px;line-height:1.8;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
 #notice[data-ok=true]{color:var(--good);border-color:var(--good)}
-@media(max-width:1050px){.console-layout{grid-template-columns:minmax(0,1fr);gap:0}.task-column{position:static;border-left:0;border-top:1px solid var(--line);padding:20px 0;max-height:none;scrollbar-gutter:auto}.activity-events{max-height:430px;overflow:auto}.task-summary{padding-bottom:16px}}
+@media(max-width:1050px){.console-layout{grid-template-columns:minmax(0,1fr);gap:0}.task-column{position:static;border-left:0;border-top:1px solid var(--line);padding:20px 0;max-height:none;scrollbar-gutter:auto}.activity-events{max-height:430px;overflow:auto}}

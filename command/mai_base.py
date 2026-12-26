@@ -7,6 +7,8 @@ import astrbot.api.message_components as Comp
 
 from astrbot.api.event import AstrMessageEvent
 
+from ..libraries.maimaidx_platform import PublicQQ, is_official, player_key
+from .permissions import bot_admin
 from .. import Root, log, get_botname
 from ..libraries.image import image_to_base64, music_picture
 from ..libraries.maimaidx_api_data import maiApi
@@ -30,6 +32,9 @@ def extract_at_qqid(event: AstrMessageEvent):
     Returns:
         被 @ 的 QQ 号（纯数字字符串），没有可用 @ 时返回 None
     """
+    if is_official(event):
+        # Even a numeric mention on this adapter is not a verified QQ number.
+        return None
     message_obj = getattr(event, 'message_obj', None)
     components = getattr(message_obj, 'message', None)
     if not components:
@@ -74,9 +79,9 @@ def parse_player_target(event: AstrMessageEvent, argument: str = ''):
         return target, ''
     player = re.sub(r'\[MSG_ID:[^\]]*\]', '', argument).strip()
     if not player:
-        return event.get_sender_id(), ''
+        return player_key(event), ''
     if player.isascii() and player.isdigit():
-        return int(player), ''
+        return (PublicQQ(player) if is_official(event) else int(player)), ''
     return None, player
 
 
@@ -150,8 +155,7 @@ def append_theme_source_tip(chain, result):
 
 async def update_data_handler(event: AstrMessageEvent, superusers: list = None):
     """更新maimai数据"""
-    sender_id = event.get_sender_id()
-    if superusers and str(sender_id) not in superusers:
+    if (superusers or is_official(event)) and not bot_admin(event, superusers):
         yield event.plain_result('仅允许管理员执行此操作')
         return
     
@@ -200,10 +204,10 @@ async def mai_today_handler(event: AstrMessageEvent):
     
     from .. import FORTUNE
 
-    uid = event.get_sender_id()
+    uid = player_key(event)
     # 确保 uid 是整数类型
     try:
-        uid_int = int(uid) if uid else 0
+        uid_int = int(uid[-12:], 16) if is_official(event) else int(uid or 0)
     except (ValueError, TypeError):
         uid_int = 0
     h = qqhash(uid_int)
@@ -253,8 +257,13 @@ async def mai_what_handler(event: AstrMessageEvent):
     if match and match.group(1):
         point = match.group(1)
         if '推分' in point or '上分' in point or '加分' in point:
+            from ..libraries.maimaidx_lxns import LxnsError
             try:
-                user = await maiApi.query_user_b50(qqid=event.get_sender_id())
+                if is_official(event):
+                    from ..libraries.maimaidx_source import get_player_b50_userinfo
+                    user = await get_player_b50_userinfo(qqid=player_key(event))
+                else:
+                    user = await maiApi.query_user_b50(qqid=player_key(event))
                 r = random.randint(0, 1)
                 _ra = 0
                 ignore = []
@@ -273,10 +282,10 @@ async def mai_what_handler(event: AstrMessageEvent):
                         if _m.song_id in ignore:
                             musiclist.remove(_m)
                     music = musiclist.random()
-            except (UserNotFoundError, UserDisabledQueryError):
+            except (UserNotFoundError, UserDisabledQueryError, TokenNotFoundError, LxnsError):
                 pass
     
-    result = await draw_music_info(music, event.get_sender_id(), user)
+    result = await draw_music_info(music, player_key(event), user)
     # 将 MessageSegment 转换为 MessageChain
     chain = convert_message_segment_to_chain(result)
     yield event.chain_result(chain)
@@ -313,7 +322,7 @@ async def random_song_handler(event: AstrMessageEvent):
             msg = '没有这样的乐曲哦。'
             yield event.plain_result(msg)
         else:
-            result = await draw_music_info(music_data.random(), event.get_sender_id())
+            result = await draw_music_info(music_data.random(), player_key(event))
             # 将 MessageSegment 转换为 MessageChain
             chain = convert_message_segment_to_chain(result)
             yield event.chain_result(chain)
@@ -344,14 +353,14 @@ async def rating_ranking_handler(event: AstrMessageEvent):
 async def my_rating_ranking_handler(event: AstrMessageEvent):
     """我的排名"""
     try:
-        user = await maiApi.query_user_b50(qqid=event.get_sender_id())
+        user = await maiApi.query_user_b50(qqid=player_key(event))
         rank_data = await maiApi.rating_ranking()
         for num, rank in enumerate(rank_data):
             if rank.username == user.username:
                 result = f'您的Rating为「{rank.ra}」，排名第「{num + 1}」名'
                 yield event.plain_result(result)
                 return
-    except (UserNotFoundError, UserNotExistsError, UserDisabledQueryError) as e:
+    except (UserNotFoundError, UserNotExistsError, UserDisabledQueryError, TokenNotFoundError) as e:
         yield event.plain_result(str(e))
 
 
@@ -394,7 +403,7 @@ async def source_handler(event: AstrMessageEvent):
     args = get_plain_message_text(event).replace('数据源', '', 1).strip().lower()
     if not args:
         try:
-            current = userstore.get(event.get_sender_id()).service.label
+            current = userstore.get(player_key(event)).service.label
         except TypeError:
             current = ServiceName.DIVINGFISH.label
         yield event.plain_result(
@@ -409,7 +418,7 @@ async def source_handler(event: AstrMessageEvent):
         yield event.plain_result(f'未找到该数据源：\n{ServiceName.get_help()}')
         return
 
-    qqid = event.get_sender_id()
+    qqid = player_key(event)
     if source_ == ServiceName.LXNS and not _lxns_configured():
         await userstore.update(qqid, service=ServiceName.DIVINGFISH)
         yield event.plain_result(
@@ -419,7 +428,9 @@ async def source_handler(event: AstrMessageEvent):
 
     await userstore.update(qqid, service=source_)
     tip = ''
-    if source_ == ServiceName.LXNS:
+    if source_ == ServiceName.LXNS and is_official(event):
+        tip = '\n请使用「绑定落雪」完成授权。'
+    elif source_ == ServiceName.LXNS:
         tip = (
             '\n※ 若未进行 OAuth 授权，请确保已在落雪查分器绑定 QQ 号，'
             '并在「隐私设置」中允许第三方读取成绩。'
@@ -438,7 +449,7 @@ async def theme_handler(event: AstrMessageEvent):
             break
     if not args:
         try:
-            current = userstore.get(event.get_sender_id()).theme.value
+            current = userstore.get(player_key(event)).theme.value
         except TypeError:
             current = Theme.PRISM_PLUS.value
         yield event.plain_result(
@@ -450,7 +461,7 @@ async def theme_handler(event: AstrMessageEvent):
     if theme_ is None:
         yield event.plain_result(f'未找到该主题：\n{Theme.get_help()}')
         return
-    await userstore.update(event.get_sender_id(), theme=theme_)
+    await userstore.update(player_key(event), theme=theme_)
     yield event.plain_result(f'主题已切换为：「{theme_.value}」')
 
 
@@ -474,6 +485,9 @@ async def bind_lxns_handler(event: AstrMessageEvent):
     """绑定落雪/lxbind 引导 OAuth 授权"""
     cfg = maiApi.config
     if not cfg.lx_client_id or not cfg.lx_client_secret:
+        if is_official(event):
+            yield event.plain_result('请联系管理员配置落雪 OAuth 应用，官方机器人无法按 QQ 号自动识别账号。')
+            return
         yield event.plain_result(
             LXNS_ERROR + '，无法进行 OAuth 绑定授权。\n'
             '（如管理员已配置开发者 Token，你只需在落雪绑定 QQ 号后使用「数据源 落雪」即可）'
@@ -498,7 +512,7 @@ async def bind_divingfish_handler(event: AstrMessageEvent):
         )
         return
 
-    qqid = event.get_sender_id()
+    qqid = player_key(event)
     try:
         binding = await maiApi.start_divingfish_binding(qqid)
         verification_uri = binding.get(
@@ -573,9 +587,9 @@ async def authcode_handler(event: AstrMessageEvent):
             return
 
         try:
-            await maiApi.redeem_divingfish_binding(event.get_sender_id(), code)
+            await maiApi.redeem_divingfish_binding(player_key(event), code)
             pending_bindings.consume(key, provider, session)
-            await userstore.update(event.get_sender_id(), service=ServiceName.DIVINGFISH)
+            await userstore.update(player_key(event), service=ServiceName.DIVINGFISH)
             yield event.plain_result('授权完成！已绑定水鱼账号，数据源已切换为水鱼。')
         except DivingFishOAuthBindingExpiredError as exc:
             pending_bindings.consume(key, provider, session)
@@ -596,7 +610,7 @@ async def _complete_lxns_binding(event: AstrMessageEvent, code: str, key, sessio
         yield event.plain_result(LXNS_ERROR + '，无法完成 OAuth 绑定。')
         return
 
-    qqid = event.get_sender_id()
+    qqid = player_key(event)
     try:
         api = LxnsAPI(qqid=qqid)
         token = await api.oauth_fetch_token(code)

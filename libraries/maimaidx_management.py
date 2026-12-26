@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 
 from .maimaidx_management_store import (
+    group_identifier,
     ManagementError, check_revision, identifier, local_alias_lock, read_json, revision, text, write_json,
 )
 from .maimaidx_music import alias, guess, mai
@@ -11,6 +12,14 @@ from .maimaidx_arcade import Arcade, arcade
 from .maimaidx_api_data import maiApi
 from .maimaidx_resource_archive import ResourceError
 from .maimaidx_nearcade import NearcadeError
+from .maimaidx_platform import official_group, subscription_id
+
+
+def protocol_matches(query, official):
+    selected = query.get('protocol', 'all')
+    if selected not in ('all', 'official', 'onebot'):
+        raise ManagementError('未知的机器人协议。')
+    return selected == 'all' or selected == ('official' if official else 'onebot')
 
 
 def page(items, query):
@@ -41,6 +50,7 @@ class MaimaiManagement:
     def __init__(self, plugin):
         self.plugin = plugin
         self._arcade_lock = asyncio.Lock()
+        self._alias_test_lock = asyncio.Lock()
         from .maimaidx_management_extra import ExtraManagement
 
         self.extra = ExtraManagement(plugin)
@@ -73,6 +83,10 @@ class MaimaiManagement:
         }
         modes = self.status()
         alias_allowed = ((gid in alias.push.enable) if modes['alias_whitelist'] else gid not in alias.push.disable)
+        if official_group(gid):
+            alias_allowed = (self.plugin._group_settings_valid and self.plugin._is_group_enabled(gid)
+                             and not state['alias_disabled']
+                             and (state['alias'] or (not modes['alias_whitelist'] and state['maimai'])))
         enabled = self.plugin._is_group_enabled(gid)
         return {'id': gid, **state,
                 'effective': {'maimai': enabled, 'arcade': enabled and state['arcade'],
@@ -80,7 +94,7 @@ class MaimaiManagement:
                               'alias': modes['alias_global'] and alias_allowed},
                 'revision': revision({'state': state, 'modes': modes})}
 
-    def groups(self, query):
+    def known_groups(self):
         gids = set(self.plugin.enabled_groups) | set(self.plugin.disabled_groups) | set(self.plugin.arcade_enabled_groups)
         gids.update(guess.switch.enable + guess.switch.disable + alias.push.enable + alias.push.disable)
         for source in ('local', 'nearcade'):
@@ -89,16 +103,76 @@ class MaimaiManagement:
                     gids.update(str(group) for group in record.group)
             except (ResourceError, NearcadeError):
                 continue
-        keyword = text(query.get('q', ''), '群号', 20, empty=True)
-        if keyword.isascii() and keyword.isdigit() and int(keyword) > 0:
-            gids.add(str(int(keyword)))
-        rows = [self.group_row(gid) for gid in sorted(gids, key=lambda value: (len(value), value)) if keyword in gid]
-        return {**page(rows, query), 'modes': self.status()}
+        return gids
+
+    async def groups(self, query):
+        platforms = self.extra.platforms()
+        selected = self.extra.selected_platform(query, platforms)
+        targets = [selected] if selected is not None else platforms
+        memberships = await self.extra.onebot_info(targets, groups=True, required=selected is not None)
+        gids = self.known_groups()
+        keyword = text(query.get('q', ''), '群标识', 150, empty=True)
+        if key := self.extra.lookup_key(keyword, query, group=True):
+            gids.add(key)
+        if selected and selected.meta().name == 'aiocqhttp':
+            gids.intersection_update(memberships[str(selected.meta().id)])
+        elif selected is not None:
+            gids = {gid for gid in gids if self.extra.matches_group(selected, gid)}
+        rows = [self.group_row(gid) for gid in sorted(gids, key=lambda value: (len(value), value))
+                if keyword in gid and protocol_matches(query, official_group(gid))]
+        result = page(rows, query)
+        for row in result['items']:
+            row['targets'] = [str(p.meta().id) for p in targets if self.extra.matches_group(p, row['id'])]
+            row['adapters'] = [name for name, groups in memberships.items() if row['id'] in groups]
+        return {**result, 'modes': self.status(), 'platforms': self.extra.platform_choices(platforms)}
+
+    async def test_alias_push(self, body):
+        from ..command.mai_alias import send_alias_test
+        from .maimaidx_management_extra import confirmed
+        from .maimaidx_model import is_regular_chart
+
+        group = group_identifier(body.get('group'))
+        confirmed(body, group)
+        platform = self.extra.target_platform(body.get('platform'), group)
+
+        def check_target():
+            if not self.plugin._group_settings_valid:
+                raise ManagementError('群设置未正常加载，请先检查配置。')
+            state = self.group_row(group)
+            check_revision(body.get('revision'), state['revision'])
+            if not state['effective']['maimai'] or not state['effective']['alias']:
+                raise ManagementError('请先开启本群舞萌功能和别名推送，并检查推送总开关及白名单。')
+            if platform is not self.extra.target_platform(body.get('platform'), group):
+                raise ManagementError('机器人实例已切换，请刷新后重试。')
+
+        check_target()
+        songs = getattr(mai, 'total_list', None)
+        if not songs:
+            raise ManagementError('曲库尚未就绪。')
+        song_id = body.get('song_id', '')
+        music = (songs.by_id(identifier(song_id, '歌曲 ID')) if song_id != '' else
+                 next((song for song in songs if is_regular_chart(song.song_id, 0)), None))
+        if not music:
+            raise ManagementError('未找到测试歌曲，请检查歌曲 ID。')
+        if self._alias_test_lock.locked():
+            raise ManagementError('已有别名测试正在发送，请稍后再试。')
+        async with self._alias_test_lock:
+            try:
+                result = await asyncio.wait_for(
+                    send_alias_test(self.plugin, platform, group, music, check_target), timeout=60)
+            except ManagementError:
+                raise
+            except Exception:
+                raise ManagementError('发送未确认，请检查群消息和机器人权限后再试。') from None
+        if result == 'denied':
+            raise ManagementError('请群主在群机器人资料卡开启「机器人主动在群聊内发言」。')
+        suffix = '（谱面图不可用，已发送文字）' if result == 'text' else ''
+        return {'message': f'已向指定群发送别名测试：{music.song_name}{suffix}。'}
 
     def change_group(self, body):
         from .. import group_alias_file, guess_file
 
-        gid = identifier(body.get('id'), '群号')
+        gid = group_identifier(body.get('id'))
         field, enabled = body.get('field'), body.get('enabled')
         if field not in ('maimai', 'arcade', 'guess', 'alias') or type(enabled) is not bool:
             raise ManagementError('群开关参数错误。')
@@ -161,13 +235,13 @@ class MaimaiManagement:
         editable = {key: getattr(record, key) for key in ('name', 'location', 'province', 'mall', 'num', 'alias', 'group',
                                                         'group_aliases', 'game_machine_counts')}
         return {'id': record.id, **deepcopy(editable), 'person': record.person, 'status': record.status,
-                'subscribed': int(group) in record.group if group else False,
+                'subscribed': subscription_id(group) in record.group if group else False,
                 'revision': revision(editable), 'source': source}
 
     async def arcades(self, query):
         source = query.get('source', self.status()['arcade_source'])
         records = self.records(source)
-        group = identifier(query['group'], '群号') if query.get('group') else ''
+        group = group_identifier(query['group']) if query.get('group') else ''
         keyword = text(query.get('q', ''), '搜索词', 150, empty=True)
         warning, more = '', False
         if source == 'nearcade' and query.get('remote') == '1':
@@ -177,14 +251,34 @@ class MaimaiManagement:
         else:
             records = [record for record in records if not keyword or keyword in '\n'.join(
                 (record.id, record.name, record.location, *record.alias, *record.group_aliases.get(group, [])))]
+        platforms = self.extra.platforms()
+        memberships = await self.extra.onebot_info(platforms, groups=True)
         if query.get('subscribed') == '1':
-            if not group:
-                raise ManagementError('筛选订阅需要填写群号。')
-            records = [record for record in records if int(group) in record.group]
+            selected = self.extra.selected_platform(query, platforms)
+            if group:
+                target = subscription_id(group)
+                records = [record for record in records if target in record.group]
+            elif selected:
+                allowed = memberships.get(str(selected.meta().id))
+                records = [record for record in records if any(
+                    (str(gid) in allowed if allowed is not None else self.extra.matches_group(selected, str(gid)))
+                    for gid in record.group)]
+            else:
+                records = [record for record in records if record.group]
         rows = [self.arcade_row(record, source, group) for record in records]
         if more:
             warning = '云端仅返回前20家，请缩小搜索范围。'
-        return {**page(rows, query), 'source': source, 'warning': warning}
+        known = self.known_groups()
+        for groups in memberships.values():
+            known.update(groups)
+        subscribed = {str(gid) for record in self.records(source) for gid in record.group}
+        options = []
+        for gid in sorted(known, key=lambda key: (key not in subscribed, len(key), key)):
+            adapters = [name for name, groups in memberships.items() if gid in groups]
+            options.append({'id': gid, 'name': memberships[adapters[0]][gid] if adapters else '',
+                            'adapters': adapters, 'subscribed': gid in subscribed})
+        return {**page(rows, query), 'source': source, 'warning': warning,
+                'platforms': self.extra.platform_choices(platforms), 'groups': options}
 
     async def change_arcade(self, body):
         async def commit():
@@ -245,16 +339,16 @@ class MaimaiManagement:
                         raise ManagementError('请输入机厅 ID 确认删除。')
                     records.remove(record)
                 elif action == 'subscribe':
-                    group = int(identifier(body.get('group'), '群号'))
+                    group = subscription_id(group_identifier(body.get('group')))
                     if type(body.get('enabled')) is not bool:
                         raise ManagementError('订阅参数错误。')
                     record.group = [item for item in record.group if item != group] + ([group] if body['enabled'] else [])
                 elif action == 'alias':
-                    group = identifier(body['group'], '群号') if body.get('group') else ''
+                    group = group_identifier(body['group']) if body.get('group') else ''
                     values = labels(body.get('aliases'))
                     if group:
                         previous = record.group_aliases.get(group, [])
-                        if any(value not in previous for value in values) and int(group) not in record.group:
+                        if any(value not in previous for value in values) and subscription_id(group) not in record.group:
                             raise ManagementError('该群尚未订阅此机厅，请先订阅再添加群别名。')
                         for other in records:
                             if other.id != aid and any(value == other.name or value in other.group_aliases.get(group, []) for value in values):

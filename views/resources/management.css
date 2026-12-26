@@ -18,11 +18,38 @@
 .heading-actions{display:flex;align-items:center;gap:8px;flex:none}
 .manage-toolbar .wide{flex:1 1 240px;max-width:460px}
 #groups-search .search-field input{width:230px}
-#arcades-search .wide{flex-basis:210px;max-width:360px}
-#arcades-search #arcades-group{width:110px}
+#arcades-search{flex-wrap:nowrap;align-items:center;gap:8px}
+#arcades-search .custom-select,#arcades-search input:not([type=checkbox]){min-width:0;width:100%}
+#arcades-search>.custom-select:first-child{flex:0 0 106px}
+#arcades-search>.custom-select:nth-child(2){flex:1 1 170px}
+#arcades-search .arcade-filter{flex:1 1 150px;min-width:0}
+#arcades-search .search-field{flex:1.5 1 180px;min-width:0}
+#arcades-search .select-toggle{gap:5px;padding-inline:9px}
+#arcades-search .select-toggle span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#arcades-search>.secondary{white-space:nowrap;flex:none}
+#arcades-manual{position:relative}
+#arcades-group{padding-right:32px}
+#arcades-clear{position:absolute;right:2px;top:2px;border:none;width:30px;height:32px;min-height:0}
+@media(min-width:701px) and (max-width:880px),(min-width:1051px) and (max-width:1280px){
+  #arcades-search>.secondary{width:36px;padding:0;font-size:0;gap:0}
+}
+@media(max-width:700px){
+  #arcades-search{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px 8px}
+  #arcades-search>*{grid-column:span 2}
+  #arcades-search>.custom-select:nth-child(2){grid-column:span 4}
+  #arcades-search .arcade-filter,#arcades-search .search-field{grid-column:span 3}
+  #arcades-search .check-field{justify-self:start}
+  #arcades-search .select-toggle{padding-inline:8px;gap:4px;font-size:12px}
+  #arcades-search>.custom-select:first-child .select-toggle{padding-inline:5px;gap:1px}
+  #arcades-search>.secondary{padding-inline:7px}
+  #arcades-search:has(#arcades-remote[hidden]) button[type=submit]{grid-column:span 4}
+}
+#arcade-group-section .manage-toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto}
+#arcade-group-section .manage-toolbar>label:first-child{grid-column:1/-1}
+#arcade-group-section #arcade-group,#arcade-group-section .custom-select{width:100%}
 #extra-search[data-kind=players] .wide{flex:0 1 290px}
 .manage-toolbar .search-field input{height:36px}
-@media(max-width:700px){.manage-toolbar .wide{max-width:none;flex-basis:200px}#extra-search[data-kind=players] .wide{flex:1}#groups-search .search-field{flex:1}#groups-search .search-field input{width:100%}#arcades-search .wide{max-width:none}}
+@media(max-width:700px){.manage-toolbar .wide{max-width:none;flex-basis:200px}#extra-search[data-kind=players] .wide{flex:1}#groups-search .search-field{flex:1}#groups-search .search-field input{width:100%}}
 @media(max-width:480px){
   .management-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));overflow:visible}
   .management-tabs button{flex-direction:column;padding:7px 2px;min-height:56px;gap:5px}
@@ -30,4 +57,21 @@
   .page-controls{gap:1px;order:2;flex-basis:100%;justify-content:center}
   .page-number,.page-step{min-width:28px;width:28px;padding:4px}
   .page-jump{order:1;margin-left:auto}.page-jump input{width:43px!important}
+}
+.robot-filter{width:240px;max-width:100%;font-size:13px}
+.robot-filter .custom-select{width:100%}
+.robot-filter .select-toggle>span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.groups-table th:last-child{width:167px}
+.group-identity,.test-destination strong{overflow-wrap:anywhere}
+.group-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.group-actions .secondary{font-size:12px;white-space:nowrap;padding:6px 9px;gap:5px}
+#alias-test-dialog{max-width:440px}
+#alias-test-dialog .custom-select,#alias-test-song{width:100%}
+#alias-test-dialog .source-note{margin-bottom:0}
+.test-destination{display:grid;gap:6px;margin-bottom:17px;font-size:12px;color:var(--muted)}
+.test-destination strong{font-size:14px;color:var(--text);font-weight:500;line-height:1.5}
+#alias-test-send img{filter:brightness(0) invert(1)}
+@media(max-width:700px){
+  .robot-filter{width:100%}
+  .group-actions .secondary{flex:1;min-height:36px}
 }

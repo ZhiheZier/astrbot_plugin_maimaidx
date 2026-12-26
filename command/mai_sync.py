@@ -4,6 +4,7 @@ import asyncio
 
 import astrbot.api.message_components as Comp
 
+from ..libraries.maimaidx_platform import is_official, player_key
 from .. import is_reply_enabled, log
 from ..libraries.maimaidx_official import OfficialError
 from ..libraries.maimaidx_sync_input import (
@@ -21,6 +22,14 @@ async def _recall_credential(event):
         except Exception:
             return False
         return True
+    if is_official(event):
+        from ..libraries.maimaidx_qq_push import recall_group_message
+
+        try:
+            return await recall_group_message(event)
+        except Exception as exc:
+            log.debug(f'QQ 官方机器人撤回凭据消息失败：{type(exc).__name__}')
+            return False
     return False
 
 
@@ -108,11 +117,12 @@ async def sync_command_handler(event, service):
                     yield result
             else:
                 await service.begin(event)
+                account = '当前平台身份' if is_official(event) else '当前 QQ'
                 yield event.plain_result(
                     '请在 180 秒内于本会话发送完整 SGID 字符串、官方玩家二维码链接，或玩家二维码图片。\n'
                     '仅同步你自己的账号，请先退出机台。SGID 属于敏感登录凭据，请勿转发给他人；'
                     '也可发送「更新b50 SGID/官方二维码链接」。\n'
-                    '首次成功更新绑定当前 QQ，换号需管理员在玩家管理中解绑。\n'
+                    f'首次成功更新绑定{account}，换号需管理员在玩家管理中解绑。\n'
                     '发送「取消成绩更新」可取消。'
                 )
     except OfficialError as exc:
@@ -134,7 +144,7 @@ async def pc_handler(event, service):
         from ..libraries.maimaidx_pc_image import draw_pc50
         from ..libraries.maimaidx_user import userstore
 
-        sender = str(event.get_sender_id())
+        sender = str(player_key(event))
         picture = await draw_pc50(snapshot, qqid=sender if sender.isdigit() else None,
                                   theme=userstore.get(sender).theme)
         chain = convert_message_segment_to_chain(picture)

@@ -1,10 +1,13 @@
 """Group opt-in and song ranking commands."""
 
+import asyncio
 import re
+from dataclasses import replace
 
+from ..libraries.maimaidx_platform import group_key, is_official, official_sender_name, player_key
 from .. import log
 from ..libraries.maimaidx_music import mai
-from ..libraries.maimaidx_ranking import collect_ranking
+from ..libraries.maimaidx_ranking import collect_ranking, rank_rows
 from ..libraries.maimaidx_ranking_image import draw_song_ranking
 from .mai_base import convert_message_segment_to_chain, get_plain_message_text
 from .mai_score import _minfo_songs
@@ -12,7 +15,9 @@ from .mai_tolerance import DIFFICULTIES
 
 
 def ranking_scope(event):
-    group = event.message_obj.group_id
+    group = group_key(event)
+    if group and is_official(event):
+        return group
     if not group or event.get_platform_name() != 'aiocqhttp':
         return None
     return f'{event.get_self_id()}:{group}'
@@ -66,8 +71,10 @@ async def ranking_membership_handler(event, store):
         return
     joined = get_plain_message_text(event).removeprefix('/').strip() == '加入排行榜'
     try:
-        changed = await store.set_member(scope, str(event.get_sender_id()),
-                                         event.get_sender_name() or '未命名玩家', joined=joined)
+        key = str(player_key(event))
+        fallback = f'玩家 {key[-6:]}' if is_official(event) else '未命名玩家'
+        name = official_sender_name(event) if is_official(event) else event.get_sender_name()
+        changed = await store.set_member(scope, key, name or fallback, joined=joined)
     except (OSError, ValueError):
         yield event.plain_result('排行榜名单保存失败，本次操作未生效，请联系管理员检查')
         return
@@ -78,6 +85,39 @@ async def ranking_membership_handler(event, store):
     else:
         message = '已退出本群排行榜，后续排名不再展示你的成绩' if changed else '你尚未加入本群排行榜'
     yield event.plain_result(message)
+
+
+async def _refresh_ranking_names(event, store, scope, result):
+    participants = {row.qqid for row in result.rows}
+    names = {}
+    sender = str(player_key(event))
+    if sender in participants:
+        current = official_sender_name(event) if is_official(event) else (event.get_sender_name() or '').strip()
+        if current:
+            names[sender] = current
+    if not is_official(event):
+        try:
+            members = await asyncio.wait_for(event.bot.get_group_member_list(
+                group_id=int(event.message_obj.group_id), no_cache=True), timeout=4)
+        except Exception as exc:
+            log.debug(f'排行榜群名片查询不可用（{type(exc).__name__}），使用已有昵称')
+            members = []
+        for member in members if isinstance(members, list) else ():
+            if not isinstance(member, dict):
+                continue
+            key = str(member.get('user_id'))
+            if key not in participants:
+                continue
+            for field in ('card', 'nickname'):
+                value = member.get(field)
+                if isinstance(value, str) and value.strip():
+                    names[key] = value.strip()
+                    break
+
+    # A player may opt out while the adapter is fetching group cards.
+    active = await store.members(scope)
+    rows = [replace(row, name=names.get(row.qqid, active[row.qqid])) for row in result.rows if row.qqid in active]
+    return replace(result, rows=rank_rows(rows))
 
 
 async def song_ranking_handler(event, store):
@@ -104,6 +144,8 @@ async def song_ranking_handler(event, store):
                 return
             song, difficulty = chart
             result = await collect_ranking(store, scope, song, difficulty)
+            if result.rows:
+                result = await _refresh_ranking_names(event, store, scope, result)
             if not result.rows:
                 if result.failed:
                     message = (f'本群暂无可展示的「{song.song_name}」成绩！\n'

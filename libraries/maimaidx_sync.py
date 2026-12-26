@@ -19,6 +19,7 @@ from .maimaidx_official import OfficialClient, OfficialData, OfficialError, vali
 from .maimaidx_sync_limits import SyncLimits
 from .maimaidx_user import userstore
 from .maimaidx_account_binding import AccountBindings
+from .maimaidx_platform import identity as platform_identity
 
 
 FC = ('', 'fc', 'fcp', 'ap', 'app')
@@ -255,7 +256,7 @@ class ScoreSync:
 
     @staticmethod
     def identity(event):
-        return (str(event.get_platform_id()), str(event.get_self_id()), str(event.get_sender_id()))
+        return platform_identity(event)
 
     @staticmethod
     def conversation(event):
@@ -274,7 +275,8 @@ class ScoreSync:
 
     async def begin(self, event):
         await self.client.check_available()
-        if self.lock(self.identity(event)).locked() or self.bindings.account_lock(event.get_sender_id()).locked():
+        identity = self.identity(event)
+        if self.lock(identity).locked() or self.bindings.account_lock(identity[-1]).locked():
             raise OfficialError('你的成绩正在同步，请勿重复提交。')
         await self.limits.check(self.identity(event), 'fetch')
         self.pending[self.conversation(event)] = time.monotonic() + 180
@@ -313,7 +315,7 @@ class ScoreSync:
         try:
             await self.limits.check(identity, 'upload')
             return await upload_bound_sources(
-                str(event.get_sender_id()), snapshot,
+                identity[-1], snapshot,
                 before_upload=lambda: self.limits.reserve(identity, 'upload'),
             )
         except OfficialError as exc:

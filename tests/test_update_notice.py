@@ -539,7 +539,7 @@ class UpdateLifecycleTest(unittest.IsolatedAsyncioTestCase):
         plugin._group_settings_valid = True
         plugin.update_notice_task = None
         plugin.update_notifier = SimpleNamespace(run=AsyncMock(side_effect=run))
-        plugin.context = context()
+        plugin.context = context(platform(client()))
         plugin.enabled_groups = {'100', '200'}
         plugin.disabled_groups = set()
         plugin.alias_push_task = None
@@ -547,7 +547,8 @@ class UpdateLifecycleTest(unittest.IsolatedAsyncioTestCase):
         await plugin.update_notice_on_startup()
         await started.wait()
         task = plugin.update_notice_task
-        await plugin.update_notice_on_platform()
+        with patch.object(plugin, '_start_alias_push'):
+            await plugin.update_notice_on_platform()
         self.assertIs(plugin.update_notice_task, task)
         self.assertEqual(plugin.update_notifier.run.call_count, 1)
         group_filter = plugin.update_notifier.run.call_args.args[1]

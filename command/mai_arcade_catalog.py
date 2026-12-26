@@ -2,8 +2,9 @@
 
 import re
 
+from ..libraries.maimaidx_platform import group_key, subscription_id
 from .mai_base import get_plain_message_text
-from .permissions import can_manage_group
+from .permissions import bot_admin, can_manage_group
 from .mai_arcade_replies import arcade_list_results
 from ..libraries.maimaidx_arcade_messages import split_arcade_query_messages
 from ..libraries.maimaidx_arcade import match_arcades
@@ -20,10 +21,10 @@ def catalog_record_message(record, group_id=None):
 
 async def catalog_management_handler(event, nearcade, action, superusers=None):
     text = get_plain_message_text(event).removeprefix('/')
-    group = event.message_obj.group_id
+    group = group_key(event)
     try:
         if action in ('add', 'delete', 'modify'):
-            allowed = (str(event.get_sender_id()) in {str(item) for item in (superusers or [])} if action != 'modify'
+            allowed = (bot_admin(event, superusers) if action != 'modify'
                        else await can_manage_group(event, superusers))
             yield event.plain_result(
                 '当前使用 nearcade 机厅信息，请在 https://nearca.de/shops 维护店铺及机台；本地机厅信息未修改'
@@ -33,7 +34,7 @@ async def catalog_management_handler(event, nearcade, action, superusers=None):
             if not group:
                 yield event.plain_result('查看订阅功能仅在群聊中可用')
                 return
-            records = nearcade.catalog.group_subscribe_arcade(int(group))
+            records = nearcade.catalog.group_subscribe_arcade(subscription_id(group))
             messages = []
             for record in records:
                 warning = ''
@@ -86,7 +87,7 @@ async def catalog_management_handler(event, nearcade, action, superusers=None):
             yield event.plain_result(message)
             return
         record = records[0]
-        field, value = ('group', int(group)) if action == 'subscribe' else ('alias', match[3])
+        field, value = ('group', subscription_id(group)) if action == 'subscribe' else ('alias', match[3])
         previous = list(getattr(record, field))
         updated = [item for item in previous if item != value]
         if adding:

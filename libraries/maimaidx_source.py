@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Callable, List, Optional, Tuple, Union
 
 from .maimaidx_api_data import maiApi
+from .maimaidx_platform import official_player
 from .maimaidx_error import TokenNotFoundError
 from .maimaidx_lxns import (
     LxnsAPI,
@@ -52,6 +53,8 @@ def is_lxns(qqid: Optional[Union[int, str]], username: Optional[str] = None) -> 
 
 async def _friend_code(user: User) -> int:
     """获取用户好友码（优先缓存，否则按 QQ 查询并缓存）"""
+    if official_player(user.qqid) and not user.access_token:
+        raise LxnsFeatureUnavailable('请先发送「绑定落雪」完成授权。')
     if user.friend_code:
         return user.friend_code
     try:
@@ -630,6 +633,8 @@ async def _lxns_best50_raw(
     qqid: Union[int, str], *, all_perfect: bool = False
 ) -> Tuple[Player, Best50]:
     user = userstore.get(qqid)
+    if official_player(qqid) and not user.access_token:
+        raise LxnsFeatureUnavailable('请先发送「绑定落雪」完成授权。')
     api = LxnsAPI(
         qqid=user.qqid,
         access_token=user.access_token,

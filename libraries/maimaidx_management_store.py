@@ -55,6 +55,16 @@ def write_json(path: Path, data):
             temporary.unlink(missing_ok=True)
 
 
+def group_identifier(value):
+    from .maimaidx_platform import official_group
+    return value if official_group(value) else identifier(value, '群号')
+
+
+def player_identifier(value):
+    from .maimaidx_platform import official_player
+    return value if official_player(value) else identifier(value, 'QQ号')
+
+
 def identifier(value, label='ID'):
     if not isinstance(value, str) or not value.isascii() or not value.isdigit() or not 0 < int(value) < 10 ** 20:
         raise ManagementError(f'{label}必须为有效的正整数。')

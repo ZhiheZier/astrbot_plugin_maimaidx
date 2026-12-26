@@ -49,7 +49,6 @@ async def best50_handler(
         yield event.plain_result('歌曲数据未加载，请稍后再试或联系管理员')
         return
     
-    qqid = event.get_sender_id()
     message_str = get_plain_message_text(event)
     # 移除命令前缀
     # 检查是否有 @ 消息

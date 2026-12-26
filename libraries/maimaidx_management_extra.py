@@ -10,6 +10,10 @@ import time
 from datetime import datetime
 
 from .maimaidx_management_store import ManagementError, check_revision, identifier, read_json, revision, text, write_json
+from .maimaidx_management_store import group_identifier, player_identifier
+from .maimaidx_platform import (
+    OFFICIAL, OPENID, PUSH_PLATFORMS, namespace, official_group, official_player, official_target, scoped_openid,
+)
 from .maimaidx_nearcade import CatalogShop, NearcadeClient
 from .maimaidx_user import ServiceName, Theme, User, userstore
 
@@ -39,6 +43,7 @@ class ExtraManagement:
         self._config_lock = asyncio.Lock()
         self._notice_lock = asyncio.Lock()
         self._task = None
+        self._onebot_cache = {}
         self.job = {'phase': 'idle', 'message': '暂无维护任务'}
 
     async def shutdown(self):
@@ -47,19 +52,48 @@ class ExtraManagement:
             await asyncio.gather(self._task, return_exceptions=True)
 
     async def listing(self, query):
-        from .maimaidx_management import page
+        from .maimaidx_management import page, protocol_matches
 
         kind = query.get('kind')
         if kind not in KINDS:
             raise ManagementError('请选择有效的管理模块。')
         keyword = '' if kind in ('cache', 'tunnel') else text(query.get('q', ''), '搜索词', 150, empty=True).casefold()
         rows, meta = await getattr(self, f'list_{kind}')(query)
+        if kind == 'players':
+            rows = [row for row in rows if protocol_matches(query, official_player(row['id']))]
+        elif kind == 'rankings':
+            rows = [row for row in rows if protocol_matches(query, official_group(row['scope']))]
+        if kind in ('players', 'rankings'):
+            platforms = self.platforms()
+            meta['platforms'] = self.platform_choices(platforms)
+            selected = self.selected_platform(query, platforms)
+            rows = await self.instance_rows(kind, rows, platforms, selected)
+            if kind == 'rankings':
+                # Build the picker before the keyword filter and pagination.
+                groups = {}
+                memberships = await self.onebot_info([selected] if selected else platforms, groups=True)
+                for row in rows:
+                    scope = row['scope']
+                    if scope in groups:
+                        continue
+                    adapters = row.get('adapters', [])
+                    name = next((memberships[a][row['group']] for a in adapters
+                                 if memberships.get(a, {}).get(row['group'])), '')
+                    groups[scope] = {'scope': scope, 'id': row['group'], 'name': name, 'adapters': adapters}
+                meta['groups'] = list(groups.values())
+                if query.get('scope'):
+                    rows = [row for row in rows if row['scope'] == query['scope']]
+        if kind == 'limits' and keyword:
+            await asyncio.to_thread(self.attach_limit_names, rows)
         if keyword:
             keys = {'mappings': ('entry', 'local', 'alias', 'shop', 'game'), 'players': ('id',),
-                    'rankings': ('name', 'qq', 'scope'), 'pc': ('id', 'name'), 'limits': ('id',),
+                    'rankings': ('qq', 'group'), 'pc': ('id', 'name'), 'limits': ('id', 'name'),
                     'notices': ('version', 'notes')}[kind]
             rows = [row for row in rows if any(keyword in str(row.get(key, '')).casefold() for key in keys)]
-        return {**page(rows, query), 'meta': meta, 'job': dict(self.job)}
+        result = page(rows, query)
+        if kind == 'limits' and not keyword:
+            await asyncio.to_thread(self.attach_limit_names, result['items'])
+        return {**result, 'meta': meta, 'job': dict(self.job)}
 
     async def change(self, body):
         kind = body.get('kind')
@@ -199,7 +233,7 @@ class ExtraManagement:
         if not isinstance(data, dict):
             raise ManagementError('玩家文件格式错误，未覆盖原文件。')
         try:
-            parsed = {identifier(str(qq), 'QQ号'): User.model_validate({**info, 'qqid': str(qq)}) for qq, info in data.items()}
+            parsed = {player_identifier(str(qq)): User.model_validate({**info, 'qqid': str(qq)}) for qq, info in data.items()}
         except (TypeError, ValueError):
             raise ManagementError('玩家文件包含无效记录，未覆盖原文件。') from None
         if parsed != userstore._data:
@@ -238,8 +272,8 @@ class ExtraManagement:
             self.checked_users()
             ids = set(userstore._data) | set(bindings)
             value = query.get('q', '').strip()
-            if value.isascii() and value.isdigit() and 0 < int(value) < 10 ** 20:
-                ids.add(str(int(value)))
+            if key := self.lookup_key(value, query):
+                ids.add(key)
             return [self.player_row(qq, bindings.get(qq)) for qq in sorted(ids)], {
                 'services': [{'value': item.value, 'label': item.label} for item in ServiceName],
                 'themes': [{'value': item.value, 'label': item.value} for item in Theme]}
@@ -249,7 +283,7 @@ class ExtraManagement:
             from .maimaidx_official import OfficialError
 
             confirmed(body, '解绑游戏账号')
-            qq = identifier(body.get('id'), 'QQ号')
+            qq = player_identifier(body.get('id'))
             store = self.plugin.score_sync.bindings
             lock = store.account_lock(qq)
             if lock.locked():
@@ -265,7 +299,7 @@ class ExtraManagement:
         if body.get('action') == 'unlink_lxns':
             from .maimaidx_lxns import LxnsAPI
 
-            qq = identifier(body.get('id'), 'QQ号')
+            qq = player_identifier(body.get('id'))
             lock = LxnsAPI._refresh_locks.setdefault(qq, asyncio.Lock())
             async with lock:
                 return await self._change_players(body)
@@ -274,7 +308,7 @@ class ExtraManagement:
     async def _change_players(self, body):
         from .maimaidx_api_data import maiApi
 
-        qq = identifier(body.get('id'), 'QQ号')
+        qq = player_identifier(body.get('id'))
         action = body.get('action')
         if action == 'check_df':
             try:
@@ -313,7 +347,7 @@ class ExtraManagement:
         store = self.plugin.song_ranking_store
         async with store._lock:
             await store._load()
-            return [{'id': f'{scope}|{qq}', 'scope': scope, 'qq': qq, 'name': name,
+            return [{'id': f'{scope}|{qq}', 'scope': scope, 'qq': qq, 'group': scope.split(':')[-1],
                      'revision': revision(name)} for scope, members in sorted(store._groups.items())
                     for qq, name in members.items()], {}
 
@@ -321,9 +355,9 @@ class ExtraManagement:
         confirmed(body, '移出排行榜')
         if body.get('action') != 'remove':
             raise ManagementError('只允许移除自愿参与者，不允许代替用户加入。')
-        scope = text(body.get('scope'), '排行榜分组', 60)
-        qq = identifier(body.get('qq'), 'QQ号')
-        if not re.fullmatch(r'\d{1,20}:\d{1,20}', scope):
+        scope = text(body.get('scope'), '排行榜分组', 150)
+        qq = player_identifier(body.get('qq'))
+        if not official_group(scope) and not re.fullmatch(r'\d{1,20}:\d{1,20}', scope):
             raise ManagementError('排行榜分组格式错误。')
         store = self.plugin.song_ranking_store
         async with store._lock:
@@ -392,6 +426,15 @@ class ExtraManagement:
             path.unlink()
         return {'message': '本地快照已删除；查分器成绩、绑定和同步额度未修改。'}
 
+    def attach_limit_names(self, rows):
+        # Quotas and PC snapshots share the same identity key. A failed fetch may have no snapshot.
+        for row in rows:
+            try:
+                _, snapshot, _ = self.snapshot(row['id'])
+                row['name'] = snapshot.name
+            except (ManagementError, OSError):
+                row['name'] = ''
+
     async def list_limits(self, query):
         from .maimaidx_sync_limits import DEFAULTS, SHANGHAI
 
@@ -400,14 +443,21 @@ class ExtraManagement:
             if store._state is None:
                 store._state = await asyncio.to_thread(store._load)
             day = datetime.now(SHANGHAI).date().isoformat()
+            now = time.time()
             rows = []
             for key, records in store._state.users.items():
-                for action, usage in records.items():
+                row = {'id': key}
+                for action in ('fetch', 'upload'):
                     cooldown, limit = store._settings(action)
-                    rows.append({'id': key, 'action': action, 'day': usage.day,
-                                 'count': usage.count if usage.day == day else 0, 'daily_limit': limit,
-                                 'remaining': max(0, math.ceil(usage.last_at + cooldown - time.time())),
-                                 'revision': revision(usage.model_dump())})
+                    usage = records.get(action)
+                    row[action] = {
+                        'day': usage.day if usage else None,
+                        'count': usage.count if usage and usage.day == day else 0,
+                        'daily_limit': limit,
+                        'remaining': max(0, math.ceil(usage.last_at + cooldown - now)) if usage else 0,
+                        'revision': revision(usage.model_dump()) if usage else None,
+                    }
+                rows.append(row)
             settings = {key: self.plugin.config.get(key, value) for key, value in DEFAULTS.items()}
             return rows, {'settings': settings, 'revision': revision(settings)}
 
@@ -506,8 +556,124 @@ class ExtraManagement:
             return {'message': '派生缓存文件已清理；内存曲库、本地别名、原始离线缓存和图片素材未修改。'}
         raise ManagementError('只允许清理派生缓存；原始缓存和素材不通过本页删除。')
 
+    @staticmethod
+    def selected_platform(query, platforms):
+        platform_id = query.get('platform', '')
+        if not platform_id:
+            return None
+        matches = [p for p in platforms if str(p.meta().id) == platform_id]
+        if len(matches) != 1:
+            raise ManagementError('所选机器人未就绪或实例 ID 重复，请重新选择。')
+        return matches[0]
+
+    def lookup_key(self, value, query, *, group=False):
+        """Only create a new OpenID row for a complete ID and an unambiguous instance."""
+        if (official_group if group else official_player)(value):
+            return value
+        platforms = self.platforms()
+        selected = self.selected_platform(query, platforms)
+        if len(value) == 32 and OPENID.fullmatch(value):
+            choices = [selected] if selected else platforms
+            official = [p for p in choices if p.meta().name in OFFICIAL]
+            if len(official) == 1:
+                return scoped_openid(official[0].meta().id, value, group=group)
+        if len(value) <= 20 and value.isascii() and value.isdigit() and int(value) > 0:
+            return str(int(value))
+        return None
+
+    async def onebot_info(self, platforms, *, groups=False, required=False):
+        """Only for display/filtering. A disconnected adapter must not hide the other bots."""
+        async def fetch(platform):
+            name = str(platform.meta().id)
+            key = (name, groups)
+            cached = self._onebot_cache.get(key)
+            if not required and cached and cached[0] is platform and time.monotonic() < cached[1]:
+                return name, cached[2]
+            try:
+                client = platform.get_client()
+                if groups:
+                    records = await asyncio.wait_for(client.get_group_list(), timeout=4)
+                    value = {str(item['group_id']): str(item.get('group_name') or '') for item in records}
+                else:
+                    info = await asyncio.wait_for(client.get_login_info(), timeout=4)
+                    value = str(info['user_id'])
+                    if not value.isdecimal() or int(value) <= 0:
+                        raise ValueError()
+            except Exception:
+                if required:
+                    label = '群列表' if groups else '登录账号'
+                    raise ManagementError(f'无法读取所选 OneBot 的{label}，请检查连接。') from None
+                value = None
+            self._onebot_cache[key] = (platform, time.monotonic() + (10 if value is None else 60), value)
+            return name, value
+
+        results = await asyncio.gather(*(fetch(p) for p in platforms if p.meta().name == 'aiocqhttp'))
+        return {name: value for name, value in results if value is not None}
+
+    async def label_activity(self, rows):
+        platforms = self.platforms()
+        bots = {}
+        if any(row['bot'].isdigit() for row in rows):
+            bots = await self.onebot_info(platforms)
+        choices = self.platform_choices(platforms)
+        for row in rows:
+            bot = row['bot']
+            if not bot:
+                continue
+            labels = [item['label'] for item in choices
+                      if (('qb_' + item['namespace']) if item['namespace'] else bots.get(item['value'])) == bot]
+            if labels:
+                row['adapter'] = '、'.join(labels)
+
+    async def instance_rows(self, kind, rows, platforms, selected):
+        if selected and selected.meta().name in OFFICIAL:
+            if kind == 'rankings':
+                return [row for row in rows if official_target(selected.meta().id, row['scope'])]
+            prefix = f'qu_{namespace(selected.meta().id)}_'
+            return [row for row in rows if row['id'].startswith(prefix)]
+
+        bots = await self.onebot_info([selected] if selected else platforms, required=selected is not None)
+        if kind == 'rankings':
+            for row in rows:
+                row['adapters'] = [name for name, bot in bots.items() if row['scope'].startswith(bot + ':')]
+        elif bots:
+            # OneBot accounts share player settings. Only link instances with observed usage.
+            activity = getattr(self.plugin, 'activity', None)
+            players = {bot: activity.players_for_bot(bot) if activity else set() for bot in bots.values()}
+            store = self.plugin.song_ranking_store
+            async with store._lock:
+                await store._load()
+                for scope, members in store._groups.items():
+                    bot = scope.partition(':')[0]
+                    if bot in players:
+                        players[bot].update(members)
+            for row in rows:
+                row['adapters'] = [name for name, bot in bots.items() if row['id'] in players[bot]]
+        return [row for row in rows if row.get('adapters')] if selected else rows
+
     def platforms(self):
-        return [item for item in self.plugin.context.platform_manager.platform_insts if item.meta().name == 'aiocqhttp']
+        manager = getattr(getattr(self.plugin, 'context', None), 'platform_manager', None)
+        return [item for item in getattr(manager, 'platform_insts', ())
+                if item.meta().name in PUSH_PLATFORMS]
+
+    @staticmethod
+    def platform_choices(platforms):
+        names = {'aiocqhttp': 'OneBot', 'qq_official': 'QQ 官方 WS', 'qq_official_webhook': 'QQ 官方 Webhook'}
+        return [{'value': str(p.meta().id), 'label': f'{names[p.meta().name]} · {p.meta().id}',
+                 'namespace': namespace(p.meta().id) if p.meta().name in OFFICIAL else '',
+                 'protocol': 'official' if p.meta().name in OFFICIAL else 'onebot'} for p in platforms]
+
+    @staticmethod
+    def matches_group(platform, group):
+        if platform.meta().name in OFFICIAL:
+            return bool(official_target(platform.meta().id, group))
+        return group.isascii() and group.isdigit()
+
+    def target_platform(self, platform_id, group):
+        targets = [p for p in self.platforms() if str(p.meta().id) == platform_id and self.matches_group(p, group)]
+        if len(targets) != 1:
+            raise ManagementError('所选机器人未就绪或与目标群不匹配，请检查平台和群标识。')
+        return targets[0]
 
     async def list_notices(self, query):
         from .maimaidx_update_notice import changelog_versions, release_notes, update_message
@@ -540,14 +706,20 @@ class ExtraManagement:
             releases.append({**row, 'id': version, 'version': version, 'notes': notes,
                              'summary': summary[:100] + ('…' if len(summary) > 100 else '')})
         return releases, {'preview': preview, 'current': row, 'revision': row['revision'],
-                          'platforms': [{'value': str(item.meta().id), 'label': str(item.meta().id)}
-                                        for item in self.platforms()], 'audit': audit[-20:]}
+                          'platforms': self.platform_choices(self.platforms()), 'audit': audit[-20:]}
 
     async def change_notices(self, body):
-        from .maimaidx_update_notice import update_message_chunks
+        from .maimaidx_update_notice import send_official_notice, update_message_chunks
 
-        group = identifier(body.get('group'), '群号')
-        confirmed(body, group)
+        value = text(body.get('group'), '群号或群 OpenID', 150)
+        confirmed(body, value)
+        selected = self.selected_platform(body, self.platforms())
+        if selected and selected.meta().name in OFFICIAL and not official_group(value):
+            if not OPENID.fullmatch(value):
+                raise ManagementError('群 OpenID 无效。')
+            group = scoped_openid(selected.meta().id, value, group=True)
+        else:
+            group = group_identifier(value)
         if body.get('action') != 'send' or not self.plugin.config.get('update_notice', True):
             raise ManagementError('通知开关已关闭或操作无效。')
         if not self.plugin._is_update_notice_group_enabled(group):
@@ -558,18 +730,21 @@ class ExtraManagement:
         async with self._notice_lock:
             rows, meta = await self.list_notices({})
             check_revision(body.get('revision'), meta['revision'])
-            platform = next((item for item in self.platforms() if str(item.meta().id) == body.get('platform')), None)
-            if platform is None:
-                raise ManagementError('所选 OneBot 平台未就绪。')
+            platform = self.target_platform(body.get('platform'), group)
+            official = platform.meta().name in OFFICIAL
             status = 'success'
             try:
-                client = platform.get_client()
-                login = await asyncio.wait_for(client.get_login_info(), timeout=15)
-                nodes = [{'type': 'node', 'data': {'user_id': str(int(login['user_id'])),
-                          'nickname': login.get('nickname') or '舞萌DX更新通知',
-                          'content': [{'type': 'text', 'data': {'text': chunk.strip('\r\n')}}]}}
-                         for chunk in update_message_chunks(meta['preview'])]
-                await asyncio.wait_for(client.send_group_forward_msg(group_id=int(group), messages=nodes), timeout=30)
+                if official:
+                    if not await send_official_notice(platform, group, meta['preview']):
+                        status = 'denied'
+                else:
+                    client = platform.get_client()
+                    login = await asyncio.wait_for(client.get_login_info(), timeout=15)
+                    nodes = [{'type': 'node', 'data': {'user_id': str(int(login['user_id'])),
+                              'nickname': login.get('nickname') or '舞萌DX更新通知',
+                              'content': [{'type': 'text', 'data': {'text': chunk.strip('\r\n')}}]}}
+                             for chunk in update_message_chunks(meta['preview'])]
+                    await asyncio.wait_for(client.send_group_forward_msg(group_id=int(group), messages=nodes), timeout=30)
             except Exception:
                 status = 'unconfirmed'
             log_path = self.plugin.data_file.parent / 'management_notice_log.json'
@@ -579,6 +754,8 @@ class ExtraManagement:
                 await asyncio.to_thread(write_json, log_path, audit[-100:])
             except OSError:
                 raise ManagementError('发送结果的本地记录保存失败，请先核对群消息，勿直接重复发送。') from None
+            if status == 'denied':
+                raise ManagementError('请群主在群机器人资料卡开启「机器人主动在群聊内发言」。')
             if status != 'success':
                 raise ManagementError('发送失败或未能确认，请先检查群消息，避免重复发送。')
         return {'message': '已向指定群发送当前版本通知；版本号及自动广播进度未重置。'}

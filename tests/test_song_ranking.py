@@ -47,6 +47,74 @@ class RankingTestBase(unittest.IsolatedAsyncioTestCase):
 
 
 class RankingStoreTest(RankingTestBase):
+    async def test_official_commands_persist_name_for_other_players_in_this_group_only(self):
+        from .test_qq_official import event as official_event
+
+        plugin = SimpleNamespace(song_ranking_store=self.store, superusers=[], _is_group_enabled=lambda gid: True)
+        first = official_event()
+        scope, key = command.ranking_scope(first), command.player_key(first)
+        for request in (first, official_event(group='elsewhere'), official_event(instance='other')):
+            await self.store.set_member(command.ranking_scope(request), command.player_key(request), '原名', joined=True)
+        first.get_sender_name = lambda: '  新昵称  '
+        with patch.object(self.store, '_write', wraps=self.store._write) as write:
+            for _ in range(2):
+                self.assertTrue([x async for x in MaimaiDXPlugin.maimai_identity(plugin, first)])
+            self.assertEqual(write.call_count, 1)
+        restored = ranking.SongRankingStore(self.path)
+        self.assertEqual(await restored.members(scope), {key: '新昵称'})
+        for other in (official_event(group='elsewhere'), official_event(instance='other')):
+            self.assertEqual(await restored.members(command.ranking_scope(other)), {command.player_key(other): '原名'})
+        old = ranking.RankingResult((ranking.RankingRow(key, '原名', score()),))
+        result = await command._refresh_ranking_names(official_event(sender='other'), restored, scope, old)
+        self.assertEqual(result.rows[0].name, '新昵称')
+
+    async def test_official_names_ignore_unrelated_messages_and_missing_fields(self):
+        from .test_qq_official import event as official_event
+        from ..libraries.maimaidx_activity import usage_logged
+
+        plugin = SimpleNamespace(song_ranking_store=self.store)
+        request = official_event(name='qq_official_webhook')
+        scope, key = command.ranking_scope(request), command.player_key(request)
+        request.get_sender_name = lambda: '新昵称'
+
+        @usage_logged
+        async def command_reply(plugin, event, silent=False):
+            if not silent:
+                yield 'first'
+                yield 'second'
+
+        async def run(e, silent=False):
+            return [x async for x in command_reply(plugin, e, silent)]
+
+        await run(request)
+        self.assertFalse(self.path.exists())
+        await self.store.set_member(scope, key, '原名', joined=True)
+        with patch.object(self.store, '_write', wraps=self.store._write) as write:
+            await run(request, silent=True)
+            for other in (official_event(group=''), event('maihelp')):
+                other.get_sender_name = lambda: '无关昵称'
+                await run(other)
+            for value in ('', '  ', 'openid', key, 'N/A', 'a' * 32):
+                request.get_sender_name = lambda: value
+                await run(request)
+            request.get_sender_name = lambda: ''
+            author = {'member_openid': 'other', 'username': '他人昵称'}
+            request.message_obj.raw_message = SimpleNamespace(raw_data={'author': author})
+            await run(request)
+            write.assert_not_called()
+            author.update(member_openid='openid', username='有效昵称')
+            with patch.object(self.store, 'refresh_name', wraps=self.store.refresh_name) as refresh:
+                await run(request)
+                refresh.assert_awaited_once_with(scope, key, '有效昵称')
+            self.assertEqual((await self.store.members(scope))[key], '有效昵称')
+        with patch.object(self.store, '_write', side_effect=OSError('disk full')):
+            request.get_sender_name = lambda: '写入失败'
+            self.assertEqual(await run(request), ['first', 'second'])
+            self.assertEqual((await self.store.members(scope))[key], '有效昵称')
+        await self.store.set_member(scope, key, '', joined=False)
+        await run(request)
+        self.assertEqual(await self.store.members(scope), {})
+
     async def test_opt_in_is_group_and_bot_scoped_and_survives_restart(self):
         self.assertEqual(await self.store.members(self.scope), {})
         self.assertTrue(await self.store.set_member(self.scope, '123', '玩家', joined=True))
@@ -252,6 +320,45 @@ class RankingCommandTest(RankingTestBase):
             replies = [reply async for reply in command.song_ranking_handler(event('/WMRK 799 紫'), self.store)]
         fetch.assert_awaited_once_with(self.store, self.scope, self.song, self.song.difficulties[3])
         self.assertIsInstance(replies[0][0], Comp.Image)
+
+    async def test_refresh_names_once_per_chart_and_exclude_mid_lookup_opt_out(self):
+        request = event('wmrk799', qq='1')
+        for qq in ('1', '2', '3', '4'):
+            await self.store.set_member(self.scope, qq, '旧称呼', joined=True)
+        result = ranking.RankingResult(ranking.rank_rows([
+            ranking.RankingRow(qq, '旧称呼', score(100 - int(qq))) for qq in ('1', '2', '3', '4')
+        ]))
+
+        async def lookup(**kwargs):
+            await self.store.set_member(self.scope, '2', '', joined=False)
+            return [{'user_id': 1, 'card': ' 新名片 ', 'nickname': '昵称'},
+                    {'user_id': 2, 'card': '已退出'}, {'user_id': '3', 'card': ' ', 'nickname': '新昵称'},
+                    {'user_id': 5, 'card': '未加入'}]
+
+        request.bot = SimpleNamespace(get_group_member_list=AsyncMock(side_effect=lookup))
+        with (patch.object(command, 'collect_ranking', AsyncMock(return_value=result)),
+              patch.object(command, 'draw_song_ranking', AsyncMock(return_value=[])) as draw):
+            _ = [reply async for reply in command.song_ranking_handler(request, self.store)]
+        request.bot.get_group_member_list.assert_awaited_once_with(group_id=200, no_cache=True)
+        rows = draw.await_args.args[2].rows
+        self.assertEqual([(r.qqid, r.name, r.rank) for r in rows],
+                         [('1', '新名片', 1), ('3', '新昵称', 2), ('4', '旧称呼', 3)])
+        self.assertEqual((await self.store.members(self.scope))['1'], '旧称呼')
+
+    async def test_refresh_names_on_timeout_and_official_message(self):
+        from .test_qq_official import event as official_event
+
+        for request in (event('wmrk799'), official_event()):
+            request.get_sender_name = lambda: '当前昵称'
+            request.bot = SimpleNamespace(get_group_member_list=AsyncMock(side_effect=asyncio.TimeoutError))
+            scope = command.ranking_scope(request)
+            sender = str(command.player_key(request))
+            for key in (sender, 'other'):
+                await self.store.set_member(scope, key, '加入时昵称', joined=True)
+            result = ranking.RankingResult(tuple(ranking.RankingRow(key, '加入时昵称', score()) for key in (sender, 'other')))
+            updated = await command._refresh_ranking_names(request, self.store, scope, result)
+            self.assertEqual({r.qqid: r.name for r in updated.rows}, {sender: '当前昵称', 'other': '加入时昵称'})
+            self.assertEqual(request.bot.get_group_member_list.await_count, int(not command.is_official(request)))
 
     async def test_handler_accepts_no_space_before_id_title_or_alias(self):
         await self.store.set_member(self.scope, '1', '玩家', joined=True)

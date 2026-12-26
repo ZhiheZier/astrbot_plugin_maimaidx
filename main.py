@@ -11,12 +11,14 @@ import json
 from pathlib import Path
 from contextlib import AsyncExitStack
 
+from .libraries.maimaidx_platform import group_key, is_official, player_key, push_enabled
 from . import Root, log, loga, plate_to_dx_version, platecn, _BOTNAME, __version__, init_static_dir
 from .libraries.maimai_best_50 import ScoreBaseImage
 from .libraries.maimaidx_api_data import maiApi
 from .libraries.maimaidx_music import mai
 from .command.mai_alias import sse_alias_server
 from .command.mai_base import get_plain_message_text
+from .command.permissions import bot_admin
 from .libraries.maimaidx_resources import requires_resources
 from .libraries.maimaidx_activity import ActivityLog, usage_logged
 import sys
@@ -86,6 +88,7 @@ class MaimaiDXPlugin(Star):
 
         self.update_notifier = UpdateNotifier(
             plugin_data_root / 'version.json', __version__, Root / 'CHANGELOG.md',
+            official_groups=lambda: self.enabled_groups,
         )
         # 从旧位置（static/data）迁移到根目录
         for fname in ("disabled_groups.json", "enabled_arcade_groups.json"):
@@ -229,6 +232,8 @@ class MaimaiDXPlugin(Star):
     def _start_update_notice(self):
         if not self.config.get('update_notice', True) or not self._group_settings_valid:
             return
+        if not push_enabled(self.context):
+            return
         if self.update_notice_task is None or self.update_notice_task.done():
             self.update_notice_task = asyncio.create_task(
                 self.update_notifier.run(self.context, self._is_update_notice_group_enabled),
@@ -241,6 +246,7 @@ class MaimaiDXPlugin(Star):
     @filter.on_platform_loaded()
     async def update_notice_on_platform(self):
         self._start_update_notice()
+        self._start_alias_push()
 
     def _load_disabled_groups(self):
         """加载禁用群组列表"""
@@ -344,13 +350,15 @@ class MaimaiDXPlugin(Star):
             log.info('正在使用代理服务器访问别名服务器')
         maiApi.load_token_proxy()
         
-        if maiApi.config.maimaidxaliaspush:
-            log.info('别名推送为「开启」状态')
-            # 启动别名推送 SSE 服务器
-            if not self.alias_push_task or self.alias_push_task.done():
-                self.alias_push_task = asyncio.create_task(sse_alias_server(self.context, getattr(self, 'resources', None)))
-        else:
-            log.info('别名推送为「关闭」状态')
+        self._start_alias_push()
+
+    def _start_alias_push(self):
+        if not maiApi.config.maimaidxaliaspush or not push_enabled(self.context):
+            return
+        if not self.alias_push_task or self.alias_push_task.done():
+            self.alias_push_task = asyncio.create_task(
+                sse_alias_server(self.context, getattr(self, 'resources', None), self)
+            )
 
     async def _load_maimai_data(self):
         """负责加载所有maimai相关数据（歌曲、别名等）"""
@@ -556,13 +564,12 @@ class MaimaiDXPlugin(Star):
     async def toggle_maimai_feature(self, event: AstrMessageEvent):
         """开启/关闭舞萌功能（管理员专用）"""
         # 检查是否为管理员
-        sender_id = str(event.get_sender_id())
-        if sender_id not in self.superusers:
+        if not bot_admin(event, self.superusers):
             yield event.plain_result('仅允许管理员执行此操作')
             return
         
         # 检查是否在群聊中
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if not group_id:
             yield event.plain_result('此命令仅在群聊中可用')
             return
@@ -604,7 +611,7 @@ class MaimaiDXPlugin(Star):
     async def maimaidxhelp(self, event: AstrMessageEvent):
         """帮助maimaiDX"""
         # 检查群组是否启用
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         
@@ -612,12 +619,27 @@ class MaimaiDXPlugin(Star):
         async for result in legacy_help_handler(event):
             yield result
 
+    @filter.regex(r'^/?查看[ \t]*(?i:openid)$')
+    @usage_logged
+    async def maimai_identity(self, event: AstrMessageEvent):
+        """QQ 官方机器人管理标识"""
+        if not is_official(event):
+            return
+        group = group_key(event)
+        admin = bot_admin(event, self.superusers)
+        if group and not admin and not self._is_group_enabled(group):
+            return
+        message = f'玩家 OpenID：{event.get_sender_id()}'
+        if group and admin:
+            message += f'\n群 OpenID：{event.message_obj.group_id}'
+        yield event.plain_result(message)
+
     @filter.regex(r'^/?(?i:maihelp)$')
     @usage_logged
     @requires_resources
     async def maihelp(self, event: AstrMessageEvent):
         """代码生成的完整帮助图"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import maimaidxhelp_handler
@@ -628,7 +650,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def maimaidxrepo(self, event: AstrMessageEvent):
         """项目地址"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import maimaidxrepo_handler
@@ -640,7 +662,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def mai_today(self, event: AstrMessageEvent):
         """今日运势"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import mai_today_handler
@@ -652,7 +674,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def mai_what(self, event: AstrMessageEvent):
         """mai什么"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import mai_what_handler
@@ -664,7 +686,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def random_song(self, event: AstrMessageEvent):
         """随机歌曲"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import random_song_handler
@@ -676,7 +698,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def rating_ranking(self, event: AstrMessageEvent):
         """查看排名"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import rating_ranking_handler
@@ -687,7 +709,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def my_rating_ranking(self, event: AstrMessageEvent):
         """我的排名"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import my_rating_ranking_handler
@@ -698,7 +720,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def ranking_membership(self, event: AstrMessageEvent):
         """加入或退出当前群的单曲排行榜。"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if (group_id and not self._is_group_enabled(str(group_id))
                 and get_plain_message_text(event).removeprefix('/').strip() != '退出排行榜'):
             return
@@ -711,7 +733,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def song_ranking(self, event: AstrMessageEvent):
         """wmrk 歌曲 [难度]。"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_ranking import song_ranking_handler
@@ -723,7 +745,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def data_source(self, event: AstrMessageEvent):
         """数据源 切换查分器"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import source_handler
@@ -734,7 +756,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def theme(self, event: AstrMessageEvent):
         """主题 切换成绩图主题"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import theme_handler
@@ -745,7 +767,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def bind_lxns(self, event: AstrMessageEvent):
         """绑定落雪 引导 OAuth 授权"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import bind_lxns_handler
@@ -756,7 +778,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def bind_divingfish(self, event: AstrMessageEvent):
         """绑定水鱼 引导确认码回填授权"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import bind_divingfish_handler
@@ -767,7 +789,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def auth_code(self, event: AstrMessageEvent):
         """授权码 按待绑定查分器完成 OAuth 绑定"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_base import authcode_handler
@@ -778,7 +800,7 @@ class MaimaiDXPlugin(Star):
     @filter.regex(r'^/?(?:同步成绩|更新成绩|导|更新(?i:b50)|更新乐曲数据)(?:\s+.*)?$|^/?(?:重传成绩|取消成绩更新|删除PC数据)$')
     @usage_logged
     async def sync_official_scores(self, event: AstrMessageEvent):
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_sync import sync_command_handler
@@ -788,7 +810,7 @@ class MaimaiDXPlugin(Star):
     @filter.event_message_type(EventMessageType.ALL)
     @usage_logged
     async def official_score_input(self, event: AstrMessageEvent):
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         if not self.score_sync.waiting(event):
@@ -807,7 +829,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     @requires_resources
     async def pc50(self, event: AstrMessageEvent):
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_sync import pc_handler
@@ -820,7 +842,7 @@ class MaimaiDXPlugin(Star):
     async def best50(self, event: AstrMessageEvent):
         """b50/B50 命令"""
         # 检查群组是否启用
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         
@@ -833,7 +855,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def all_songs_best50(self, event: AstrMessageEvent):
         """全曲b50/allb50/ab50：不分新旧曲查询 Rating 最高的 50 项。"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import best50_handler
@@ -845,7 +867,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def gold_analysis(self, event: AstrMessageEvent):
         """含金量分析：分析当前 B50 的拟合定数与官方定数差值"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import gold_analysis_handler
@@ -857,7 +879,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def water_analysis(self, event: AstrMessageEvent):
         """水分分析：分析当前 B50 的官方定数与拟合定数差值"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import water_analysis_handler
@@ -869,7 +891,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def ap50(self, event: AstrMessageEvent):
         """ap50 命令（全 AP 成绩）"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import best50_handler
@@ -881,7 +903,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def dx_star_best50(self, event: AstrMessageEvent):
         """一星b50～五星b50：查询 DX SCORE 至少对应星级的 Best 50"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         star_map = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5}
@@ -901,7 +923,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def fitted_best50(self, event: AstrMessageEvent):
         """拟合b50/f50：按谱面拟合定数重算 Rating 后生成 Best 50"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import best50_handler
@@ -913,7 +935,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def ap_plus50(self, event: AstrMessageEvent):
         """ap+50/理论b50：查询玩家实际 AP+ Best 50"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import best50_handler
@@ -925,7 +947,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def under_s_best50(self, event: AstrMessageEvent):
         """越级50/a50：查询达成率低于 97% 的 Best 50"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import best50_handler
@@ -937,7 +959,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def near_best50(self, event: AstrMessageEvent):
         """寸50/c50：查询略低于 SSS 或 SSS+ 的 Best 50"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import best50_handler
@@ -949,7 +971,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def lock_best50(self, event: AstrMessageEvent):
         """锁血50/s50：查询略高于 SSS 或 SSS+ 的 Best 50"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import best50_handler
@@ -961,7 +983,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def difficulty_best50(self, event: AstrMessageEvent):
         """白/紫/红/黄/绿谱 b50：按谱面难度筛选 Best 50"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         match = re.match(
@@ -983,7 +1005,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def minfo(self, event: AstrMessageEvent):
         """minfo/info 命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import minfo_handler
@@ -995,7 +1017,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def ginfo(self, event: AstrMessageEvent):
         """ginfo 命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import ginfo_handler
@@ -1007,7 +1029,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def tolerance(self, event: AstrMessageEvent):
         """查询指定谱面各判定的达成率损失表。"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_tolerance import tolerance_handler
@@ -1019,7 +1041,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def score(self, event: AstrMessageEvent):
         """分数线命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import score_handler
@@ -1031,7 +1053,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def calculate_score(self, event: AstrMessageEvent):
         """计算分数命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_score import mai_score_calculate_handler
@@ -1044,7 +1066,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def search_music(self, event: AstrMessageEvent):
         """查歌/search 命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_search import search_music_handler
@@ -1056,7 +1078,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def search_base(self, event: AstrMessageEvent):
         """定数查歌命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_search import search_base_handler
@@ -1068,7 +1090,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def search_bpm(self, event: AstrMessageEvent):
         """bpm查歌命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_search import search_bpm_handler
@@ -1080,7 +1102,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def search_artist(self, event: AstrMessageEvent):
         """曲师查歌命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_search import search_artist_handler
@@ -1092,7 +1114,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def search_charter(self, event: AstrMessageEvent):
         """谱师查歌命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_search import search_charter_handler
@@ -1104,7 +1126,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def search_alias_song(self, event: AstrMessageEvent):
         """是什么歌/是啥歌命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_search import search_alias_song_handler
@@ -1116,7 +1138,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def query_chart(self, event: AstrMessageEvent):
         """id 命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_search import query_chart_handler
@@ -1129,7 +1151,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def guess_music(self, event: AstrMessageEvent):
         """猜歌命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_guess import guess_music_handler
@@ -1141,7 +1163,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def guess_pic(self, event: AstrMessageEvent):
         """猜曲绘命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_guess import guess_pic_handler
@@ -1152,7 +1174,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def reset_guess(self, event: AstrMessageEvent):
         """重置猜歌命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_guess import reset_guess_handler
@@ -1163,7 +1185,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def guess_on_off(self, event: AstrMessageEvent):
         """开启/关闭mai猜歌命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_guess import guess_on_off_handler
@@ -1174,7 +1196,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def guess_music_solve(self, event: AstrMessageEvent):
         """猜歌答案监听（监听所有群消息）"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_guess import guess_music_solve_handler
@@ -1187,7 +1209,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def update_table(self, event: AstrMessageEvent):
         """更新定数表命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_table import update_table_handler
@@ -1199,7 +1221,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def update_plate(self, event: AstrMessageEvent):
         """更新完成表命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_table import update_plate_handler
@@ -1211,7 +1233,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def rating_table(self, event: AstrMessageEvent):
         """定数表命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_table import rating_table_handler
@@ -1223,7 +1245,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def table_pfm(self, event: AstrMessageEvent):
         """完成表命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_table import table_pfm_handler
@@ -1235,7 +1257,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def plate_condition(self, event: AstrMessageEvent):
         """牌子条件 说明图"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_table import plate_condition_handler
@@ -1247,7 +1269,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def rise_score(self, event: AstrMessageEvent):
         """我要在x+上x分命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_table import rise_score_handler
@@ -1259,7 +1281,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def plate_process(self, event: AstrMessageEvent):
         """牌子进度命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_table import plate_process_handler
@@ -1271,7 +1293,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def level_process(self, event: AstrMessageEvent):
         """等级进度命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_table import level_process_handler
@@ -1283,7 +1305,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def level_achievement_list(self, event: AstrMessageEvent):
         """分数列表命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_table import level_achievement_list_handler
@@ -1295,7 +1317,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def update_alias(self, event: AstrMessageEvent):
         """更新别名库命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_alias import update_alias_handler
@@ -1306,7 +1328,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def alias_switch_on_off(self, event: AstrMessageEvent):
         """全局开启/关闭别名推送命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_alias import alias_switch_on_off_handler
@@ -1317,7 +1339,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def alias_local_apply(self, event: AstrMessageEvent):
         """添加本地别名命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_alias import alias_local_apply_handler
@@ -1328,7 +1350,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def alias_local_delete(self, event: AstrMessageEvent):
         """删除本地别名命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_alias import alias_local_delete_handler
@@ -1339,7 +1361,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def alias_apply(self, event: AstrMessageEvent):
         """添加别名命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_alias import alias_apply_handler
@@ -1350,7 +1372,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def alias_agree(self, event: AstrMessageEvent):
         """同意别名命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_alias import alias_agree_handler
@@ -1362,7 +1384,7 @@ class MaimaiDXPlugin(Star):
     @requires_resources
     async def alias_status(self, event: AstrMessageEvent):
         """当前投票命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_alias import alias_status_handler
@@ -1373,7 +1395,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def alias_switch(self, event: AstrMessageEvent):
         """别名推送开关命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_alias import alias_switch_handler
@@ -1384,7 +1406,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def alias_song(self, event: AstrMessageEvent):
         """有什么别名命令"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_alias import alias_song_handler
@@ -1398,7 +1420,7 @@ class MaimaiDXPlugin(Star):
         """开启位置查询后，直接响应 QQ 位置卡。"""
         if event.get_platform_name() != 'aiocqhttp' or not self.nearcade.location_enabled:
             return
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_nearcade import nearby_arcades_handler
@@ -1410,15 +1432,14 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def toggle_arcade(self, event: AstrMessageEvent):
         """按群开启/关闭机厅排卡功能。"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if not group_id:
             yield event.plain_result('开启/关闭排卡功能仅在群聊中可用')
             return
 
         from .command.mai_arcade import is_admin
 
-        sender_id = str(event.get_sender_id())
-        if sender_id not in self.superusers and not await is_admin(event):
+        if not bot_admin(event, self.superusers) and not await is_admin(event):
             yield event.plain_result('仅允许群管理员或管理员开关排卡功能')
             return
 
@@ -1444,7 +1465,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def dx_arcade_help(self, event: AstrMessageEvent):
         """排卡帮助"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))
@@ -1462,7 +1483,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def add_arcade(self, event: AstrMessageEvent):
         """添加机厅"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))
@@ -1476,7 +1497,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def delete_arcade(self, event: AstrMessageEvent):
         """删除机厅"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))
@@ -1490,7 +1511,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def arcade_alias(self, event: AstrMessageEvent):
         """添加/删除机厅别名"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))
@@ -1504,7 +1525,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def group_arcade_alias(self, event: AstrMessageEvent):
         """添加/删除仅在当前群生效的机厅别名。"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))
@@ -1519,7 +1540,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def modify_arcade(self, event: AstrMessageEvent):
         """修改机厅"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))
@@ -1533,7 +1554,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def subscribe_arcade(self, event: AstrMessageEvent):
         """订阅/取消订阅机厅"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))
@@ -1547,7 +1568,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def check_subscribe(self, event: AstrMessageEvent):
         """查看订阅"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))
@@ -1561,7 +1582,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def search_arcade(self, event: AstrMessageEvent):
         """查找机厅"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and not self._is_group_enabled(str(group_id)):
             return
         from .command.mai_arcade import search_arcade_handler
@@ -1575,7 +1596,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def arcade_person(self, event: AstrMessageEvent):
         """操作排卡人数"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if not group_id:
             return
         if (
@@ -1591,7 +1612,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def arcade_query_multiple(self, event: AstrMessageEvent):
         """机厅几人"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))
@@ -1605,7 +1626,7 @@ class MaimaiDXPlugin(Star):
     @usage_logged
     async def arcade_query_person(self, event: AstrMessageEvent):
         """有多少人/有几人/有几卡"""
-        group_id = event.message_obj.group_id
+        group_id = group_key(event)
         if group_id and (
             not self._is_group_enabled(str(group_id))
             or not self._is_arcade_enabled(str(group_id))

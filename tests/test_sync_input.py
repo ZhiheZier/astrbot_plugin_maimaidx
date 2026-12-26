@@ -11,7 +11,7 @@ from PIL import Image
 import astrbot.api.message_components as Comp
 
 from ..command.mai_sync import sync_command_handler, sync_credential_handler, sync_input_handler
-from ..libraries import maimaidx_sync_input as inputs
+from ..libraries import maimaidx_qq_push as qq, maimaidx_sync_input as inputs
 from ..libraries.maimaidx_official import OfficialError
 from ..libraries.maimaidx_sync import ScoreSync, snapshot_from_official
 from ..main import MaimaiDXPlugin
@@ -155,6 +155,62 @@ class SyncInputFlowTest(unittest.IsolatedAsyncioTestCase):
         request.bot.delete_msg.assert_awaited_once()
         self.service.sync.assert_awaited_once()
         self.assertIn('已获取并保存', messages[-1])
+
+    async def test_qq_group_recall_uses_incoming_message_for_all_inputs(self):
+        for platform in ('qq_official', 'qq_official_webhook'):
+            for kind in ('text', 'link', 'image'):
+                with self.subTest(platform=platform, kind=kind):
+                    value = sgid()
+                    text = '更新b50 ' + value if kind == 'text' else ''
+                    if kind == 'link':
+                        text = 'https://wq.wahlap.net/qrcode/req/' + value[4:] + '.html'
+                    request = event(text, group='Group_1')
+                    request.get_platform_name = lambda: platform
+                    request.bot.api = object()
+                    request.message_obj.message_id = 'Msg_0123'
+                    request.message_obj.raw_message = SimpleNamespace(
+                        group_openid='Group_1', id='Msg_0123', message_reference={'message_id': 'quoted'})
+                    if kind == 'image':
+                        request.message_obj.message = [Comp.Image.fromBytes(png(qr_image(value)))]
+                    if kind != 'text':
+                        await self.service.begin(request)
+                    route = self.plugin.sync_official_scores if kind == 'text' else self.plugin.official_score_input
+                    with patch.object(qq, '_request', AsyncMock(return_value={})) as recall:
+                        messages = [m async for m in route(request)]
+                    recall.assert_awaited_once_with(request.bot.api, 'DELETE', '/v2/groups/Group_1/messages/Msg_0123')
+                    request.bot.delete_msg.assert_not_awaited()
+                    self.assertNotIn('撤回', str(messages))
+                    self.service.sync.assert_awaited_with(request, value)
+
+    async def test_qq_recall_errors_only_warn_if_message_may_remain(self):
+        request = event(group='Group_1')
+        request.get_platform_name = lambda: 'qq_official'
+        request.bot.api = object()
+        for failure, warnings in ((qq.QQError(40064009), 0), (qq.QQError(40064010), 0),
+                                  (qq.QQError(40062003), 1), (qq.QQError(40064004), 1),
+                                  (TimeoutError('sensitive!'), 1)):
+            with self.subTest(failure=failure), patch.object(qq, '_request', AsyncMock(side_effect=failure)) as recall:
+                messages = [m async for m in sync_input_handler(request, self.service, sgid())]
+                recall.assert_awaited_once()
+                self.assertEqual(str(messages).count('手动撤回'), warnings)
+                self.assertNotIn('sensitive!', str(messages))
+                self.assertIn('已获取并保存', messages[-1])
+
+    async def test_qq_never_recalls_private_messages_or_mismatched_targets(self):
+        request = event()
+        request.get_platform_name = lambda: 'qq_official_webhook'
+        request.bot.api = object()
+        with patch.object(qq, '_request', AsyncMock()) as recall:
+            messages = [m async for m in sync_input_handler(request, self.service, sgid())]
+            self.assertNotIn('撤回', str(messages))
+            request.message_obj.group_id = 'Group_1'
+            for raw in ({'channel_id': 'Group_1', 'id': '42'},
+                        {'group_openid': 'Group_1', 'id': 'other'},
+                        {'group_openid': 'other', 'id': '42'}):
+                request.message_obj.raw_message = raw
+                messages = [m async for m in sync_input_handler(request, self.service, sgid())]
+                self.assertIn('手动撤回', messages[0])
+            recall.assert_not_awaited()
 
     async def test_recall_failure_or_unsupported_platform_warns_but_continues(self):
         for unsupported in (False, True):

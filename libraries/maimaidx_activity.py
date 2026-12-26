@@ -23,9 +23,9 @@ class ActivityEntry(BaseModel):
     feature: str = Field(pattern=r'^[a-z][a-z0-9_]{0,63}$')
     label: str = Field(min_length=1, max_length=80)
     status: Literal['responded', 'handled', 'submitted', 'error', 'cancelled', 'running', 'completed']
-    actor: str = Field(default='', pattern=r'^\d{0,20}$')
+    actor: str = Field(default='', pattern=r'^(?:\d{0,20}|qu_[a-f0-9]{32}|qu_[a-f0-9]{16}_[a-zA-Z0-9_-]{1,128})$')
     group: str = Field(default='', pattern=r'^\d{0,20}$')
-    bot: str = Field(default='', pattern=r'^\d{0,20}$')
+    bot: str = Field(default='', pattern=r'^(?:\d{0,20}|qb_[a-f0-9]{16})$')
     duration_ms: int = Field(default=0, ge=0, le=86400000)
 
 
@@ -130,6 +130,10 @@ class ActivityLog:
         if self._task is not None:
             await asyncio.gather(self._task, return_exceptions=True)
 
+    def players_for_bot(self, bot):
+        self._prune()
+        return {row['actor'] for row in self._rows if row['scope'] == 'chat' and row['bot'] == bot}
+
     def listing(self, query):
         from .maimaidx_management import page
 
@@ -146,6 +150,21 @@ def _numeric(value):
     return value if re.fullmatch(r'\d{1,20}', value, flags=re.ASCII) else ''
 
 
+async def _refresh_official_ranking_name(plugin, event):
+    from .maimaidx_platform import group_key, is_official, official_sender_name, player_key
+
+    store = getattr(plugin, 'song_ranking_store', None)
+    if store is None or not is_official(event):
+        return
+    try:
+        group = group_key(event)
+        if group and (name := official_sender_name(event)):
+            await store.refresh_name(group, player_key(event), name)
+    except Exception as exc:
+        from .. import log
+        log.warning(f'更新官方群排行榜昵称失败（{type(exc).__name__}）')
+
+
 def usage_logged(function):
     labels = {'sync_official_scores': '更新成绩', 'official_score_input': '成绩凭据处理', 'pc50': 'PC50',
               'nearby_arcades': '附近机厅', 'guess_music_solve': '猜歌作答'}
@@ -156,9 +175,13 @@ def usage_logged(function):
         if store is None:
             return
         try:
+            from .maimaidx_platform import is_official, official_bot_key, player_key
+            official = is_official(event)
             store.record('chat', function.__name__, label, status,
-                         actor=_numeric(event.get_sender_id()), bot=_numeric(event.get_self_id()),
-                         group=_numeric(event.message_obj.group_id), duration_ms=(time.monotonic() - started) * 1000)
+                         actor=player_key(event) if official else _numeric(event.get_sender_id()),
+                         bot=official_bot_key(event.get_platform_id()) if official else _numeric(event.get_self_id()),
+                         group='' if official else _numeric(event.message_obj.group_id),
+                         duration_ms=(time.monotonic() - started) * 1000)
         except Exception:
             pass
 
@@ -169,7 +192,10 @@ def usage_logged(function):
             try:
                 async with aclosing(function(plugin, event, *args, **kwargs)) as results:
                     async for result in results:
-                        responded = responded or result is not None
+                        # Ignore silent listeners and process multi-part replies only once.
+                        if not responded and result is not None:
+                            responded = True
+                            await _refresh_official_ranking_name(plugin, event)
                         yield result
             except (asyncio.CancelledError, GeneratorExit):
                 if responded:
@@ -194,6 +220,7 @@ def usage_logged(function):
             record(plugin, event, 'error', started)
             raise
         if result is not None:
+            await _refresh_official_ranking_name(plugin, event)
             record(plugin, event, 'responded', started)
         return result
     return coroutine

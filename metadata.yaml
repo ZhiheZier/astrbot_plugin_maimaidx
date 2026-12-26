@@ -1,9 +1,11 @@
 name: astrbot_plugin_maimaidx
 display_name: 国服舞萌插件
 desc: 国服舞萌插件，支持导入成绩，查询成绩、机厅、排名、曲目信息，猜歌与排卡等功能
-version: v1.5.11
+version: v1.6.0
 author: ZhiheZier
 repo: https://github.com/ZhiheZier/astrbot_plugin_maimaidx
 support_platforms:
   - aiocqhttp
+  - qq_official
+  - qq_official_webhook
 astrbot_version: ">=4.22,<5"

@@ -21,6 +21,7 @@ class ResourceWeb:
             for endpoint, handler, method in (
                 ('status', self.manage_status, 'GET'), ('groups', self.groups, 'GET'),
                 ('group', self.change_group, 'POST'), ('arcades', self.arcades, 'GET'),
+                ('alias-test', self.test_alias_push, 'POST'),
                 ('arcade', self.change_arcade, 'POST'), ('songs', self.songs, 'GET'),
                 ('song-alias', self.change_song_alias, 'POST'),
                 ('extra', self.extra_list, 'GET'), ('extra', self.extra_change, 'POST'),
@@ -107,7 +108,8 @@ class ResourceWeb:
                 raise ResourceError('请求格式错误。')
             result = getattr(self.management, method)(values)
             return await result if asynchronous else result
-        labels = {'change_group': '修改群功能', 'change_arcade': '修改机厅与订阅', 'change_song_alias': '维护歌曲别名'}
+        labels = {'change_group': '修改群功能', 'change_arcade': '修改机厅与订阅',
+                  'change_song_alias': '维护歌曲别名', 'test_alias_push': '测试别名推送'}
         return await self._execute(action, {'feature': method, 'label': labels[method]} if post and method in labels else None)
 
     async def manage_status(self):
@@ -116,10 +118,13 @@ class ResourceWeb:
         return await self._execute(action)
 
     async def groups(self):
-        return await self._manage('groups')
+        return await self._manage('groups', asynchronous=True)
 
     async def change_group(self):
         return await self._manage('change_group', post=True)
+
+    async def test_alias_push(self):
+        return await self._manage('test_alias_push', post=True, asynchronous=True)
 
     async def arcades(self):
         return await self._manage('arcades', asynchronous=True)
@@ -158,7 +163,10 @@ class ResourceWeb:
                 from .maimaidx_management import page
                 return {**page([], dict(request.query.items())), 'persistent': False}
             await store.load()
-            return store.listing(dict(request.query.items()))
+            result = store.listing(dict(request.query.items()))
+            if result['items']:
+                await self.management.extra.label_activity(result['items'])
+            return result
         return await self._execute(action)
 
     async def extra_list(self):

@@ -3,8 +3,13 @@ import {showNotice} from './notice.js';
 
 const $ = (id) => document.getElementById(id);
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
+const jobDetails = $('job-details');
+const jobActions = $('job-actions');
+const progress = $('progress');
+const packageRows = new Map();
 let state = null;
 let pending = false;
+let startingPack = null;
 let fetching = false;
 let timer = null;
 let disposed = false;
@@ -41,20 +46,34 @@ function bytes(value) {
   return `${(value / 1024 ** exponent).toFixed(exponent ? 1 : 0)} ${['B', 'KB', 'MB', 'GB'][exponent]}`;
 }
 
+let installConfirmation = null;
+
 async function confirmInstall(title) {
   const dialog = $('confirm-dialog');
   if (dialog.open) return false;
+  // close fires asynchronously. Finish the last prompt before reusing returnValue.
+  if (installConfirmation) await installConfirmation;
+  if (dialog.open || pending || state?.busy) return false;
   $('confirm-title').textContent = `安装${title}`;
   $('confirm-message').textContent = '已有同名图片、字体将被替换。用户绑定、群配置及别名数据不会改动。';
   dialog.returnValue = 'cancel';
   dialog.showModal();
-  return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), {once: true}));
+  installConfirmation = new Promise(resolve => dialog.addEventListener('close', () => {
+    installConfirmation = null;
+    resolve(dialog.returnValue === 'confirm');
+  }, {once: true}));
+  return installConfirmation;
+}
+
+function connection(connected) {
+  const label = $('connection');
+  label.dataset.state = connected ? 'online' : 'offline';
+  label.textContent = connected ? '已连接' : '未连接';
 }
 
 function render(data) {
   state = data;
   const inventory = data.inventory || {groups: [], tables: []};
-  const job = data.job || {phase: 'idle'};
   const busy = data.busy || pending;
   $('version').textContent = data.version ? `v${data.version}` : '—';
   $('resource-path').textContent = inventory.path || '—';
@@ -62,7 +81,12 @@ function render(data) {
   $('ready-label').dataset.state = inventory.ready ? 'ready' : 'missing';
   $('ready-title').textContent = inventory.ready ? '基础绘图资源检查通过' : '部分绘图功能暂不可用';
   const missing = (inventory.groups || []).reduce((total, group) => total + group.missing.length, 0);
-  $('ready-count').textContent = missing ? `缺少或损坏 ${missing} 项` : `本地曲绘 ${inventory.cover_count || 0} 张`;
+  $('ready-count').textContent = missing ? `缺少或损坏 ${missing} 项` : '';
+  const sum = (rows, key) => (rows || []).reduce((total, row) => total + (row[key] || 0), 0);
+  $('stat-assets').textContent = `${sum(inventory.groups, 'present')} / ${sum(inventory.groups, 'total')}`;
+  $('stat-covers').textContent = (inventory.cover_count || 0).toLocaleString();
+  $('stat-packs').textContent = (data.sources || []).length;
+  $('stat-tables').textContent = sum(inventory.tables, 'count');
   const nextInventorySignature = JSON.stringify(inventory.groups);
   if (nextInventorySignature !== inventorySignature) {
   inventorySignature = nextInventorySignature;
@@ -87,17 +111,22 @@ function render(data) {
   }
   const nextSourcesSignature = JSON.stringify(data.sources);
   if (nextSourcesSignature !== sourcesSignature) {
-  sourcesSignature = nextSourcesSignature;
-  $('packages').replaceChildren();
-  for (const pack of data.sources || []) {
-    const row = node('div', 'package-row');
-    const button = iconButton('download', `下载并安装${pack.name}`, () => download(pack));
-    button.disabled = busy;
-    row.append(node('span', 'package-name', pack.name), node('span', 'package-version', pack.version), node('span', 'package-kind', pack.kind), button);
-    $('packages').append(row);
+    sourcesSignature = nextSourcesSignature;
+    packageRows.clear();
+    $('packages').replaceChildren();
+    for (const pack of data.sources || []) {
+      const row = node('div', 'package-row');
+      const button = iconButton('download', `下载并安装${pack.name}`, () => download(pack));
+      const name = node('div', 'package-main');
+      name.append(node('span', 'package-name', pack.name));
+      const actions = node('div', 'package-actions');
+      actions.append(button);
+      row.append(name, node('span', 'package-version', pack.version), node('span', 'package-kind', pack.kind), actions);
+      packageRows.set(pack.id, row);
+      $('packages').append(row);
+    }
   }
-  }
-  for (const button of $('packages').querySelectorAll('button')) button.disabled = busy;
+  for (const button of $('packages').querySelectorAll('.download-button')) button.disabled = busy;
   $('tables').replaceChildren();
   for (const table of inventory.tables || []) {
     const item = node('div', 'table-item');
@@ -107,26 +136,46 @@ function render(data) {
   $('rescan').disabled = busy;
   $('choose-file').disabled = busy;
   $('rebuild').disabled = busy || !inventory.ready;
-  $('cancel').disabled = !job.cancellable;
-  $('retry').hidden = !['failed', 'cancelled'].includes(job.phase) || !job.source_id;
-  $('retry').disabled = busy;
-  $('job-phase').textContent = phases[job.phase] || job.phase;
-  $('job-details').hidden = !job.phase || job.phase === 'idle';
-  $('task-idle').hidden = !$('job-details').hidden;
+  const job = startingPack ? {source_id: startingPack.id, title: startingPack.name,
+    phase: 'downloading', message: '正在连接下载源'} : data.job;
+  renderJob(job, busy);
+}
+
+function renderJob(job, busy) {
+  const row = packageRows.get(job?.source_id);
+  const inline = row?.querySelector('.package-main');
+  const controls = row?.querySelector('.package-actions') || jobDetails.querySelector('.job-info');
+  if (jobActions.parentElement !== controls) controls.append(jobActions);
+  if (inline && progress.parentElement !== inline) inline.append(progress);
+  if (!inline && progress.parentElement !== jobDetails) jobDetails.querySelector('.job-info').after(progress);
+  const idle = !job?.phase || job.phase === 'idle';
+  jobDetails.hidden = idle || !!row;
+  if (idle) return;
+  const stopped = ['failed', 'cancelled'].includes(job.phase);
   $('cancel').hidden = !job.cancellable;
+  $('retry').hidden = !stopped || !row;
+  $('retry').disabled = busy;
+  $('retry').title = job.phase === 'failed' && job.message ? `${job.message} · 重新下载` : '重新下载';
+  const phase = phases[job.phase] || job.phase;
+  $('job-phase').textContent = phase;
   $('job-phase').dataset.state = job.phase;
-  $('job-title').textContent = job.title || '等待操作';
-  $('job-message').textContent = job.message || '—';
-  if (job.total > 0) {
-    const percent = Math.min(100, Math.max(0, job.current / job.total * 100));
-    $('progress').value = percent;
-    $('progress-percent').textContent = `${Math.round(percent)}%`;
-    $('progress-label').textContent = job.phase === 'downloading' ? `${bytes(job.current)} / ${bytes(job.total)}` : `${job.current} / ${job.total}`;
+  $('job-message').textContent = job.message || '';
+  progress.hidden = stopped || job.phase === 'completed' || !busy;
+  progress.setAttribute('aria-label', `${job.title || '资源处理'}进度`);
+  const transfer = ['uploading', 'downloading'].includes(job.phase);
+  const current = job.current || 0;
+  if (!progress.hidden && job.total > 0) {
+    const percent = Math.min(100, Math.max(0, current * 100 / job.total));
+    progress.value = percent;
+    $('progress-percent').textContent = `${Math.floor(percent)}%`;
+    $('progress-label').textContent = transfer ? `${bytes(current)} / ${bytes(job.total)}` : `${current} / ${job.total}`;
   } else {
-    if (data.busy) $('progress').removeAttribute('value'); else $('progress').value = job.phase === 'completed' ? 100 : 0;
+    progress.removeAttribute('value');
     $('progress-percent').textContent = '';
-    $('progress-label').textContent = job.phase === 'uploading' ? bytes(job.current) : (data.busy ? '处理中' : '—');
+    $('progress-label').textContent = transfer && current ? bytes(current) : '';
   }
+  progress.title = [phase, $('progress-label').textContent, $('progress-percent').textContent].filter(Boolean).join(' · ');
+  if (row) return;
   $('digest-details').hidden = !job.sha256;
   $('digest').textContent = job.sha256 || '';
   $('events').replaceChildren();
@@ -144,7 +193,9 @@ async function refresh() {
   fetching = true;
   try {
     render(await bridge.apiGet('resources/status'));
+    connection(true);
   } catch (error) {
+    connection(false);
     notice(error.message || '无法读取资源状态。');
   } finally {
     fetching = false;
@@ -153,17 +204,20 @@ async function refresh() {
   }
 }
 
-async function perform(operation) {
+async function perform(operation, pack = null) {
   if (pending) return;
   pending = true;
+  startingPack = pack;
   notice();
   if (state) render(state);
   try {
     const data = await operation();
+    startingPack = null;
     if (data?.inventory) render(data);
   } catch (error) {
     notice(error.message || '操作失败，请稍后重试。');
   } finally {
+    startingPack = null;
     pending = false;
     await refresh();
     if (state) render(state);
@@ -172,7 +226,7 @@ async function perform(operation) {
 
 async function download(pack) {
   if (state?.busy || pending || !await confirmInstall(pack.name)) return;
-  await perform(() => bridge.apiPost('resources/download', {source_id: pack.id}));
+  await perform(() => bridge.apiPost('resources/download', {source_id: pack.id}), pack);
 }
 
 async function upload(file) {
@@ -198,6 +252,7 @@ for (const name of ['dragleave', 'drop']) $('drop-zone').addEventListener(name, 
 window.addEventListener('beforeunload', () => { disposed = true; clearTimeout(timer); });
 
 if (!bridge) {
+  connection(false);
   notice('未连接 AstrBot 管理接口。');
   $('ready-label').textContent = '未连接';
   for (const id of ['rescan', 'choose-file', 'rebuild', 'copy-path']) $(id).disabled = true;
@@ -208,5 +263,5 @@ if (!bridge) {
     theme(context);
     bridge.onContext?.(theme);
     await refresh();
-  } catch (error) { notice(error.message || '管理接口尚未就绪。'); }
+  } catch (error) { connection(false); notice(error.message || '管理接口尚未就绪。'); }
 }

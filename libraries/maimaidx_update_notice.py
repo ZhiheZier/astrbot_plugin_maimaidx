@@ -1,4 +1,4 @@
-"""Persistent, per-group release announcements for OneBot adapters."""
+"""Persistent, per-group release announcements for OneBot and QQ Open Platform."""
 
 import asyncio
 import json
@@ -9,6 +9,9 @@ from pathlib import Path
 
 from astrbot.api import logger
 from packaging.version import InvalidVersion, Version
+
+from .maimaidx_platform import OFFICIAL, PUSH_PLATFORMS, official_target
+from .maimaidx_qq_push import keyboard, plain, send_markdown
 
 
 CHANGELOG_URL = 'https://github.com/ZhiheZier/astrbot_plugin_maimaidx/blob/master/CHANGELOG.md'
@@ -102,12 +105,31 @@ def update_message_chunks(message: str) -> list[str]:
     return chunks
 
 
+async def send_official_notice(platform, group, message):
+    body = message.split(f'\n\n完整更新日志：{CHANGELOG_URL}', 1)[0]
+    title, _, notes = body.partition('\n\n')
+    parts = [f'## {plain(title)}']
+    for line in notes.splitlines():
+        if not line.strip():
+            continue
+        text = plain(line)
+        if sum(len(part) + 1 for part in parts) + len(text) > 1200:
+            parts.append('更多内容请查看完整日志。')
+            break
+        parts.append(text)
+    parts.append('功能说明：/maihelp  ·  建议与反馈：contact@zhihezier.com')
+    buttons = keyboard(('mai_log', '完整日志', CHANGELOG_URL), ('mai_help', '功能帮助', '/maihelp'))
+    return await send_markdown(platform, group, '\r'.join(parts), buttons)
+
+
 class UpdateNotifier:
-    def __init__(self, path: Path, version: str, changelog: Path, *, send_delay: float = 2):
+    def __init__(self, path: Path, version: str, changelog: Path, *, send_delay: float = 2,
+                 official_groups=tuple):
         self.path = path
         self.version = str(Version(version))
         self.changelog = changelog
         self.send_delay = send_delay
+        self.official_groups = official_groups
         self.state = None
         self._lock = asyncio.Lock()
 
@@ -148,6 +170,9 @@ class UpdateNotifier:
             delivered = pending.get('delivered', [])
             if not isinstance(delivered, list) or not all(isinstance(key, str) for key in delivered):
                 raise ValueError('version.json 的 delivered 字段格式无效')
+            skipped = pending.get('skipped', [])
+            if not isinstance(skipped, list) or not all(isinstance(key, str) for key in skipped):
+                raise ValueError('version.json 的 skipped 字段格式无效')
             if not isinstance(pending.get('initial', False), bool):
                 raise ValueError('version.json 的 initial 字段格式无效')
             attempts = pending.get('attempts', 0)
@@ -170,7 +195,7 @@ class UpdateNotifier:
                 return True
             manager = context.platform_manager
             platforms = [platform for platform in manager.platform_insts
-                         if platform.meta().name == 'aiocqhttp']
+                         if platform.meta().name in PUSH_PLATFORMS]
             if not platforms:
                 return False
             try:
@@ -181,10 +206,31 @@ class UpdateNotifier:
             message = update_message(changelog, previous, self.version)
             delivered = set(pending.get('delivered', []))
             expected = {str(config['id']) for config in getattr(manager, 'platforms_config', [])
-                        if config.get('enable') and config.get('type') == 'aiocqhttp'}
+                        if config.get('enable') and config.get('type') in PUSH_PLATFORMS}
             loaded = {str(platform.meta().id) for platform in platforms}
             complete = not (expected - loaded)
-            for platform in platforms:
+            for platform in sorted(platforms, key=lambda p: p.meta().name in OFFICIAL):
+                if platform.meta().name in OFFICIAL:
+                    for group in sorted(self.official_groups()):
+                        if not official_target(platform.meta().id, group) or not is_group_enabled(group):
+                            continue
+                        key = f'{platform.meta().id}:{group}'
+                        if key in delivered or key in pending.get('skipped', []):
+                            continue
+                        try:
+                            sent = await send_official_notice(platform, group, message)
+                        except Exception as exc:
+                            logger.warning(f'QQ 官方机器人更新通知发送失败：{type(exc).__name__}')
+                            complete = False
+                            continue
+                        if sent:
+                            delivered.add(key)
+                            pending['delivered'] = sorted(delivered)
+                        else:
+                            pending.setdefault('skipped', []).append(key)
+                        await asyncio.to_thread(self._save)
+                        await asyncio.sleep(self.send_delay)
+                    continue
                 try:
                     client = platform.get_client()
                     groups = await asyncio.wait_for(client.get_group_list(), timeout=30)

@@ -6,6 +6,14 @@ from pathlib import Path
 
 from .maimaidx_management_store import ManagementError, read_json, write_json
 from .maimaidx_official import OfficialError
+from .maimaidx_platform import official_player
+
+
+def _valid_owner(value):
+    return official_player(value) or (
+        isinstance(value, str) and value.isascii() and value.isdigit()
+        and len(value) <= 20 and not value.startswith('0')
+    )
 
 
 class AccountBindings:
@@ -24,8 +32,7 @@ class AccountBindings:
                     or data['schema_version'] != 1 or not isinstance(data.get('bindings'), dict)):
                 raise ValueError()
             bindings = data['bindings']
-            if any(not isinstance(qq, str) or not qq.isascii() or not qq.isdigit()
-                   or not 0 < int(qq) < 10 ** 20 or str(int(qq)) != qq
+            if any(not _valid_owner(qq)
                    or type(uid) is not int or not 0 < uid < 2 ** 64 for qq, uid in bindings.items()):
                 raise ValueError()
             if len(set(bindings.values())) != len(bindings):
@@ -50,8 +57,7 @@ class AccountBindings:
 
     async def bind(self, qq, user_id):
         qq = str(qq)
-        if (not qq.isascii() or not qq.isdigit() or not 0 < int(qq) < 10 ** 20
-                or str(int(qq)) != qq or type(user_id) is not int or not 0 < user_id < 2 ** 64):
+        if not _valid_owner(qq) or type(user_id) is not int or not 0 < user_id < 2 ** 64:
             raise OfficialError('无法建立有效的 QQ 与游戏账号绑定，未保存或上传成绩。')
         async with self._lock:
             bindings = await asyncio.to_thread(self._read)

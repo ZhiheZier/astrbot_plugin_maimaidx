@@ -8,6 +8,7 @@ import astrbot.api.message_components as Comp
 from astrbot.api.event import AstrMessageEvent
 from astrbot.core.star.filter.event_message_type import EventMessageType
 
+from ..libraries.maimaidx_platform import group_key, is_official
 from .. import log
 from ..command.mai_base import convert_message_segment_to_chain, get_plain_message_text
 from ..libraries.maimaidx_music import guess
@@ -65,9 +66,18 @@ async def convert_chain_to_onebot_format(chain: List[Any]):
     return result
 
 
+async def _send_guess(event, gid, message):
+    if is_official(event):
+        chain = [Comp.Plain(message)] if isinstance(message, str) else message
+        await event.send(event.chain_result(chain))
+    else:
+        payload = message if isinstance(message, str) else await convert_chain_to_onebot_format(message)
+        await event.bot.send_group_msg(group_id=int(gid) if gid.isdigit() else gid, message=payload)
+
+
 async def guess_music_handler(event: AstrMessageEvent, resources=None):
     """猜歌命令处理"""
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('猜歌功能仅在群聊中可用')
         return
@@ -99,10 +109,6 @@ async def guess_music_handler(event: AstrMessageEvent, resources=None):
         猜歌时查歌等其他命令依然可用。
     ''').strip())
     
-    # 保存 bot 客户端和 group_id 用于异步任务
-    bot_client = event.bot
-    group_id_int = int(gid) if gid.isdigit() else gid
-    
     # 异步发送后续消息
     async def send_hints():
         await asyncio.sleep(4)
@@ -119,10 +125,7 @@ async def guess_music_handler(event: AstrMessageEvent, resources=None):
                     # 如果是 GuessPicData，不应该到这里，但为了安全起见
                     break
                 try:
-                    await bot_client.send_group_msg(
-                        group_id=group_id_int,
-                        message=f'{cycle + 1}/7 这首歌{hint_text}'
-                    )
+                    await _send_guess(event, gid, f'{cycle + 1}/7 这首歌{hint_text}')
                 except Exception as e:
                     log.error(f'发送猜歌提示失败: {e}')
                 await asyncio.sleep(8)
@@ -149,13 +152,8 @@ async def guess_music_handler(event: AstrMessageEvent, resources=None):
                 
                 chain.append(Comp.Plain('答案将在30秒后揭晓'))
                 
-                # 转换为 OneBot 格式
                 try:
-                    onebot_chain = await convert_chain_to_onebot_format(chain)
-                    await bot_client.send_group_msg(
-                        group_id=group_id_int,
-                        message=onebot_chain
-                    )
+                    await _send_guess(event, gid, chain)
                 except Exception as e:
                     log.error(f'发送猜歌图片提示失败: {e}')
                     import traceback
@@ -178,13 +176,8 @@ async def guess_music_handler(event: AstrMessageEvent, resources=None):
                 answer_chain: List[Any] = convert_message_segment_to_chain(pic)
                 answer_chain.insert(0, Comp.Plain('答案是：\n'))
                 
-                # 转换为 OneBot 格式
                 try:
-                    onebot_answer = await convert_chain_to_onebot_format(answer_chain)
-                    await bot_client.send_group_msg(
-                        group_id=group_id_int,
-                        message=onebot_answer
-                    )
+                    await _send_guess(event, gid, answer_chain)
                 except Exception as e:
                     log.error(f'发送猜歌答案失败: {e}')
                     import traceback
@@ -197,7 +190,7 @@ async def guess_music_handler(event: AstrMessageEvent, resources=None):
 
 async def guess_pic_handler(event: AstrMessageEvent, resources=None):
     """猜曲绘命令处理"""
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('猜曲绘功能仅在群聊中可用')
         return
@@ -245,10 +238,6 @@ async def guess_pic_handler(event: AstrMessageEvent, resources=None):
     chain.append(Comp.Plain('\n请在30s内输入答案'))
     yield event.chain_result(chain)
     
-    # 保存 bot 客户端和 group_id 用于异步任务
-    bot_client = event.bot
-    group_id_int = int(gid) if gid.isdigit() else gid
-    
     # 异步等待30秒后发送答案
     async def send_answer():
         for _ in range(30):
@@ -267,13 +256,8 @@ async def guess_pic_handler(event: AstrMessageEvent, resources=None):
         answer_chain: List[Any] = convert_message_segment_to_chain(pic)
         answer_chain.insert(0, Comp.Plain('答案是：\n'))
         
-        # 转换为 OneBot 格式
         try:
-            onebot_answer = await convert_chain_to_onebot_format(answer_chain)
-            await bot_client.send_group_msg(
-                group_id=group_id_int,
-                message=onebot_answer
-            )
+            await _send_guess(event, gid, answer_chain)
         except Exception as e:
             log.error(f'发送猜曲绘答案失败: {e}')
             import traceback
@@ -285,7 +269,7 @@ async def guess_pic_handler(event: AstrMessageEvent, resources=None):
 
 async def guess_music_solve_handler(event: AstrMessageEvent, resources=None):
     """猜歌答案处理（监听所有群消息）"""
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         return  # 私聊不处理
     
@@ -308,15 +292,18 @@ async def guess_music_solve_handler(event: AstrMessageEvent, resources=None):
         pic = await background_music_info(guess.Group[gid].music, draw_music_info, resources)
         answer_chain: List[Any] = convert_message_segment_to_chain(pic)
         # event.chain_result 需要消息组件对象
-        answer_chain.insert(0, Comp.At(qq=event.get_sender_id()))
-        answer_chain.insert(1, Comp.Plain('\n猜对了，答案是：\n'))
+        if is_official(event):
+            answer_chain.insert(0, Comp.Plain('猜对了，答案是：\n'))
+        else:
+            answer_chain.insert(0, Comp.At(qq=event.get_sender_id()))
+            answer_chain.insert(1, Comp.Plain('\n猜对了，答案是：\n'))
         yield event.chain_result(answer_chain)
         guess.end(gid)
 
 
 async def reset_guess_handler(event: AstrMessageEvent, superusers: list | None = None):
     """重置猜歌命令处理"""
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('重置猜歌功能仅在群聊中可用')
         return
@@ -335,7 +322,7 @@ async def reset_guess_handler(event: AstrMessageEvent, superusers: list | None =
 
 async def guess_on_off_handler(event: AstrMessageEvent, superusers: list | None = None):
     """开启/关闭mai猜歌命令处理"""
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('开启/关闭猜歌功能仅在群聊中可用')
         return

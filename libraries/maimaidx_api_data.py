@@ -8,6 +8,7 @@ from typing import Any, Dict, Tuple
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
 from .. import UUID
+from .maimaidx_platform import PublicQQ, official_player
 from .maimaidx_error import *
 from .maimaidx_model import *
 
@@ -87,6 +88,8 @@ class MaimaiAPI:
     ) -> str:
         if username and username.strip():
             return f'username:{username.strip()}'
+        if isinstance(qqid, PublicQQ):
+            raise UserDisabledQueryError
         if qqid is not None and str(qqid).strip():
             return f'ref:{self._divingfish_subject_ref(str(qqid).strip())}'
         raise UserNotFoundError
@@ -94,6 +97,8 @@ class MaimaiAPI:
     @staticmethod
     def mask_qq(qqid: Union[int, str]) -> str:
         value = str(qqid).strip()
+        if official_player(value):
+            return f'QQ 官方机器人用户 {value[-8:]}'
         if len(value) <= 4:
             return 'QQ ****'
         return f'QQ {value[:2]}****{value[-2:]}'
@@ -419,7 +424,7 @@ class MaimaiAPI:
     async def query_user_b50(
         self, 
         *, 
-        qqid: Optional[int] = None, 
+        qqid: Optional[Union[int, str]] = None,
         username: Optional[str] = None
     ) -> UserInfo:
         """
@@ -431,8 +436,24 @@ class MaimaiAPI:
         Returns:
             `UserInfo` b50数据模型
         """
+        if official_player(qqid) and not username:
+            # /query/player requires a numeric QQ; only use this user's OAuth records.
+            from .maimaidx_music import mai
+
+            profile = await self.query_user_records(qqid=qqid)
+            old, new = [], []
+            for record in profile.records or []:
+                if not is_regular_chart(record.song_id, record.level_index):
+                    continue
+                song = mai.get_song(record.song_id)
+                if song is not None:
+                    (new if song.isnew else old).append(record)
+            for pool in (old, new):
+                pool.sort(key=lambda r: (r.ra, r.achievements, r.ds, r.song_id, r.level_index), reverse=True)
+            return UserInfo(**profile.model_dump(exclude={'records'}), charts=Data(sd=old[:35], dx=new[:15]))
+
         json = {}
-        if qqid:
+        if qqid and not official_player(qqid):
             json['qq'] = qqid
         if username:
             json['username'] = username
@@ -612,6 +633,8 @@ class MaimaiAPI:
 
     async def qqlogo(self, qqid: int = None, icon: str = None) -> Optional[bytes]:
         """获取QQ头像"""
+        if official_player(qqid):
+            return None
         async with ClientSession(timeout=ClientTimeout(total=30)) as session:
             if qqid:
                 params = {

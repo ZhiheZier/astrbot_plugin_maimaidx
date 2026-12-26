@@ -8,6 +8,7 @@ from typing import Dict, Optional, Union
 from pydantic import BaseModel
 
 from .. import log
+from .maimaidx_platform import PublicQQ
 
 class ServiceName(str, Enum):
     """查分数据源"""
@@ -131,6 +132,8 @@ class UserStore:
     def get(self, qqid: Union[int, str]) -> User:
         """获取用户配置，不存在时返回默认（数据源为水鱼）"""
         key = str(qqid)
+        if isinstance(qqid, PublicQQ):
+            return User(qqid=key)
         if key in self._data:
             return self._data[key]
         return User(qqid=key)

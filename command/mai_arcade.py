@@ -8,6 +8,7 @@ import astrbot.api.message_components as Comp
 
 from astrbot.api.event import AstrMessageEvent
 
+from ..libraries.maimaidx_platform import group_key, is_official, subscription_id
 from .. import MessageSegment, loga
 from ..command.mai_base import convert_message_segment_to_chain, get_plain_message_text
 from ..libraries.image import image_to_base64, text_to_image
@@ -20,7 +21,7 @@ from ..libraries.maimaidx_arcade import (
     AttendanceUpdateResult,
     updata_arcade,
 )
-from .permissions import can_manage_group as is_admin
+from .permissions import bot_admin, can_manage_group as is_admin
 from ..libraries.maimaidx_nearcade import NearcadeClient, NearcadeError
 from ..libraries.maimaidx_arcade_games import ARCADE_GAMES, DEFAULT_ARCADE_GAME, split_arcade_game, parse_arcade_reports, resolve_arcade_game
 from ..libraries.maimaidx_arcade_messages import attendance_machine_count, format_attendance_lines
@@ -183,6 +184,13 @@ async def _apply_arcade_report(record, nickname, operation, person, game, nearca
         return update, 'error', '云端同步异常，请稍后核对'
 
 
+async def _reporter_name(event):
+    if is_official(event):
+        return event.get_sender_name() or '群成员'
+    sender = await event.bot.get_group_member_info(group_id=int(event.message_obj.group_id), user_id=event.get_sender_id())
+    return sender.get('nickname', '') if sender else ''
+
+
 async def _batch_arcade_report_message(event, records, reports, nearcade):
     if not records:
         return '本群尚未订阅该别名对应的机厅，请先订阅后再报人数'
@@ -190,8 +198,7 @@ async def _batch_arcade_report_message(event, records, reports, nearcade):
         return '已订阅多个机厅，请指定机厅名称或别名后报人数'
     record = records[0]
     choices = _configured_games(records, nearcade)[record.id]
-    sender = await event.bot.get_group_member_info(group_id=int(event.message_obj.group_id), user_id=event.get_sender_id())
-    nickname = sender.get('nickname', '') if sender else ''
+    nickname = await _reporter_name(event)
     blocks = []
     async with (nearcade.lock_for(record.id) if nearcade else asyncio.Lock()):
         for report in reports:
@@ -240,7 +247,7 @@ sv_help = """排卡指令如下：
 游戏支持舞萌/mai、中二/chu、太鼓/taiko、sdvx、iidx、音击/ongeki、wacca、jubeat等；省略默认舞萌
 <店名/别名>=-1 闭店，清空人数并标记为闭店状态
 <店名/别名> [游戏]几人 查看本群已订阅机厅的人数，也可用几、j、jr等后缀，如天街几人、天街mai几；人数查询和报数不支持机厅ID，未匹配到已订阅机厅时不回复
-机厅几人 / jtj 按已订阅机厅分组，云端游戏记录逐行列出，不显示等待等详情，长列表折叠为聊天记录
+机厅几人 / jtj 按已订阅机厅分组，云端游戏记录逐行列出，不显示等待等详情，长列表在 OneBot 折叠为聊天记录，官方机器人分段回复
 已映射机厅优先读取nearcade人数及机台数量，无需Token，失败标明本地；查询不上传、不覆盖本地记录
 更新及单机厅查询保留人数、机台数量、更新者和时间；不显示等待时间、轮次、每轮容量及出勤建议
 直接发送QQ位置卡 查询附近舞萌DX机厅（需管理员开启位置查询，不依赖排卡开关）
@@ -254,10 +261,7 @@ nearcade模式可在nearcade_game_aliases中配置14871[mml]=14871002，使用�
 
 def is_superuser(event: AstrMessageEvent, superusers: list = None) -> bool:
     """检查用户是否是管理员"""
-    if not superusers:
-        return False
-    sender_id = event.get_sender_id()
-    return str(sender_id) in superusers
+    return bot_admin(event, superusers)
 
 
 async def dx_arcade_help_handler(event: AstrMessageEvent, resources=None):
@@ -403,7 +407,7 @@ async def arcade_alias_handler(event: AstrMessageEvent, *, nearcade=None):
 
 
 async def group_arcade_alias_handler(event: AstrMessageEvent, superusers=None, *, nearcade=None):
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('群机厅别名仅在群聊中可用')
         return
@@ -423,7 +427,7 @@ async def group_arcade_alias_handler(event: AstrMessageEvent, superusers=None, *
         records = _arcade_records(nearcade)
         matches = _matching_arcades(records, name, group_id)
         if adding:
-            matches = [record for record in matches if int(group_id) in record.group]
+            matches = [record for record in matches if subscription_id(group_id) in record.group]
             if not matches:
                 yield event.plain_result(f'本群尚未订阅该机厅，请先发送「订阅机厅 {name}」')
                 return
@@ -440,7 +444,7 @@ async def group_arcade_alias_handler(event: AstrMessageEvent, superusers=None, *
         record = matches[0]
         key = str(group_id)
         async with records.alias_lock:
-            if adding and int(group_id) not in record.group:
+            if adding and subscription_id(group_id) not in record.group:
                 yield event.plain_result('本群尚未订阅该机厅，请先重新订阅后添加群别名')
                 return
             if adding and (conflicts := [item for item in records if item.id != record.id
@@ -520,7 +524,7 @@ async def subscribe_arcade_handler(event: AstrMessageEvent, superusers: list | N
         yield event.plain_result('仅允许管理员或群管理员订阅和取消订阅')
         return
     
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('订阅功能仅在群聊中可用')
         return
@@ -539,7 +543,7 @@ async def subscribe_arcade_handler(event: AstrMessageEvent, superusers: list | N
         yield event.plain_result(msg)
         return
     
-    msg = await subscribe(int(group_id), name, sub)
+    msg = await subscribe(subscription_id(group_id), name, sub)
     yield event.plain_result(msg)
 
 
@@ -549,12 +553,12 @@ async def check_subscribe_handler(event: AstrMessageEvent, *, nearcade=None):
         async for result in catalog_management_handler(event, nearcade, 'check'):
             yield result
         return
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('查看订阅功能仅在群聊中可用')
         return
     
-    gid = int(group_id)
+    gid = subscription_id(group_id)
     arcadeList = arcade.total.group_subscribe_arcade(group_id=gid)
     if arcadeList:
         result = [f'群{gid}订阅机厅信息如下：']
@@ -591,7 +595,7 @@ async def search_arcade_handler(event: AstrMessageEvent, *, nearcade=None, resou
         return
     
     arcade_list = (arcade.total.search_id(name) if name.isascii() and name.isdigit()
-                   else arcade.total.search_name(name, group_id=event.message_obj.group_id))
+                   else arcade.total.search_name(name, group_id=group_key(event)))
     if arcade_list:
         result = ['为您找到以下机厅：\n']
         for a in arcade_list:
@@ -629,7 +633,7 @@ async def search_arcade_handler(event: AstrMessageEvent, *, nearcade=None, resou
 
 async def arcade_person_handler(event: AstrMessageEvent, nearcade: NearcadeClient | None = None):
     """操作排卡人数"""
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('排卡功能仅在群聊中可用')
         return
@@ -639,7 +643,7 @@ async def arcade_person_handler(event: AstrMessageEvent, nearcade: NearcadeClien
         return
     try:
         all_records = _arcade_records(nearcade)
-        arcade_list = all_records.group_subscribe_arcade(group_id=int(group_id))
+        arcade_list = all_records.group_subscribe_arcade(group_id=subscription_id(group_id))
     except NearcadeError as exc:
         yield event.plain_result(str(exc))
         return
@@ -706,8 +710,7 @@ async def arcade_person_handler(event: AstrMessageEvent, nearcade: NearcadeClien
         yield event.plain_result(hint)
         return
     try:
-        sender_info = await event.bot.get_group_member_info(group_id=int(group_id), user_id=event.get_sender_id())
-        nickname = sender_info.get('nickname', '') if sender_info else ''
+        nickname = await _reporter_name(event)
         async with (nearcade.lock_for(_arcade[0].id) if nearcade else asyncio.Lock()):
             update, cloud_status, detail = await _apply_arcade_report(_arcade[0], nickname, value, person, game, nearcade)
             record = _arcade[0]
@@ -740,12 +743,12 @@ async def arcade_person_handler(event: AstrMessageEvent, nearcade: NearcadeClien
 
 async def arcade_query_multiple_handler(event: AstrMessageEvent, nearcade: NearcadeClient | None = None):
     """机厅几人"""
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('查询功能仅在群聊中可用')
         return
     
-    gid = int(group_id)
+    gid = subscription_id(group_id)
     try:
         arcade_list = _arcade_records(nearcade).group_subscribe_arcade(gid)
     except NearcadeError as exc:
@@ -766,7 +769,7 @@ async def arcade_query_multiple_handler(event: AstrMessageEvent, nearcade: Nearc
 
 async def arcade_query_person_handler(event: AstrMessageEvent, nearcade: NearcadeClient | None = None):
     """有多少人/有几人/有几卡"""
-    group_id = event.message_obj.group_id
+    group_id = group_key(event)
     if not group_id:
         yield event.plain_result('查询功能仅在群聊中可用')
         return
@@ -782,7 +785,7 @@ async def arcade_query_person_handler(event: AstrMessageEvent, nearcade: Nearcad
     
     try:
         all_records = _arcade_records(nearcade)
-        records = all_records.group_subscribe_arcade(int(group_id))
+        records = all_records.group_subscribe_arcade(subscription_id(group_id))
         if not _attendance_text_allowed(records, name, nearcade, group_id):
             return
         if nearcade:

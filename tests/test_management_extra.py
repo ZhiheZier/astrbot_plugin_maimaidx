@@ -182,7 +182,10 @@ class ExtraManagementTest(unittest.IsolatedAsyncioTestCase):
         store = self.plugin.song_ranking_store
         await store.set_member('987:200', '200', '测试昵称', joined=True)
         await store.set_member('987:300', '200', '测试昵称', joined=True)
-        row = (await self.list('rankings', q='987:200'))['items'][0]
+        row = (await self.list('rankings', q='200'))['items'][0]
+        self.assertEqual(row['group'], '200')
+        self.assertNotIn('name', row)
+        self.assertEqual((await self.list('rankings', q='测试昵称'))['total'], 0)
         await self.extra.change({'kind': 'rankings', 'action': 'remove', 'scope': row['scope'], 'qq': row['qq'],
                                  'revision': row['revision'], 'confirm': '移出排行榜'})
         self.assertEqual(await store.members('987:200'), {})
@@ -218,15 +221,35 @@ class ExtraManagementTest(unittest.IsolatedAsyncioTestCase):
         key = 'a' * 64
         usage = Usage(day=datetime.now(SHANGHAI).date().isoformat(), count=2, last_at=time.time())
         store._state = UsageFile(users={key: {'fetch': usage, 'upload': usage.model_copy()}})
-        row = next(item for item in (await self.list('limits'))['items'] if item['action'] == 'fetch')
-        await self.extra.change({'kind': 'limits', 'id': key, 'action': 'fetch', 'revision': row['revision'], 'confirm': '重置额度'})
+        row, = (await self.list('limits'))['items']
+        self.assertEqual(row['name'], '')
+        self.assertEqual(row['upload']['count'], 2)
+        await self.extra.change({'kind': 'limits', 'id': key, 'action': 'fetch', 'revision': row['fetch']['revision'], 'confirm': '重置额度'})
         self.assertNotIn('fetch', store._state.users[key])
         self.assertEqual(store._state.users[key]['upload'].count, 2)
         data = await self.list('limits')
+        self.assertIsNone(data['items'][0]['fetch']['revision'])
+        self.assertEqual(data['items'][0]['fetch']['count'], 0)
         await self.extra.change({'kind': 'limits', 'action': 'settings', 'revision': data['meta']['revision'],
                                  'settings': {key: 0 for key in data['meta']['settings']}})
         self.assertEqual(store._state.users['a' * 64]['upload'].count, 2)
         self.assertEqual(store._settings('upload'), [0, 0])
+
+    async def test_limits_use_exact_snapshot_name_and_handle_corruption(self):
+        identity, snapshot = await self.make_snapshot()
+        limits = self.plugin.score_sync.limits
+        await limits.reserve(identity, 'fetch')
+        await limits.reserve(identity, 'upload')
+        await limits.reserve(('other', '987', '200'), 'fetch')
+        self.assertEqual((await self.list('limits'))['total'], 2)
+        row, = (await self.list('limits', q='测试玩家'))['items']
+        self.assertEqual(row['id'], snapshot['id'])
+        self.assertEqual((row['fetch']['count'], row['upload']['count']), (1, 1))
+        self.assertNotIn('private-account-hash', str(row))
+        write_json(self.plugin.score_sync.store.path(identity), {'name': '损坏'})
+        row, = (await self.list('limits', q=snapshot['id']))['items']
+        self.assertEqual(row['name'], '')
+        self.assertEqual(row['upload']['count'], 1)
 
     async def test_cache_clear_is_allowlisted_and_refresh_is_background(self):
         paths = self.extra.cache_paths()
@@ -244,6 +267,186 @@ class ExtraManagementTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result['job']['phase'], 'running')
             await self.extra._task
             self.assertEqual(self.extra.job['phase'], 'completed')
+
+    async def test_protocol_filter_before_pagination_and_alias_test_routing(self):
+        from .test_qq_official import adapter, event, group_key, player_key
+        from .test_qq_push import image
+        from ..command import mai_alias
+        from ..libraries import maimaidx_qq_push as qq
+
+        for platform_id in ('test1', 'test2'):
+            self.plugin.context.platform_manager.platform_insts.append(adapter(platform_id)[0])
+        group = group_key(event(instance='test2'))
+        self.plugin.enabled_groups.update([group, *map(str, range(400, 450))])
+        result = await self.manager.groups({'protocol': 'official'})
+        self.assertEqual(result['total'], 1)
+        row = result['items'][0]
+        self.assertEqual(row['targets'], ['test2'])
+        self.assertTrue(all(r['id'].isdecimal() for r in (await self.manager.groups({'protocol': 'onebot'}))['items']))
+        player = player_key(event(instance='test2'))
+        self.assertEqual((await self.list('players', q=player, protocol='onebot'))['total'], 0)
+        self.assertEqual((await self.list('players', q=player, protocol='official'))['total'], 1)
+        await self.plugin.song_ranking_store.set_member(group, player, '测试', joined=True)
+        self.assertEqual((await self.list('rankings', protocol='onebot'))['total'], 0)
+        self.assertEqual((await self.list('rankings', protocol='official'))['total'], 1)
+        body = {'group': group, 'platform': 'test2', 'revision': row['revision'], 'confirm': group, 'song_id': '1'}
+        with (patch.object(mai_alias, 'draw_music_info', AsyncMock(return_value=image())),
+              patch.object(qq.QQMaterials, '_upload', AsyncMock(return_value='qqbot-media://image/v1/test')),
+              patch.object(qq, '_request', AsyncMock(return_value={'id': 'ok'})) as req):
+            for invalid in ({'confirm': 'wrong'}, {'platform': 'qq-test'}, {'platform': 'test1'},
+                            {'revision': ''}, {'song_id': '99999999'}):
+                with self.assertRaises(ManagementError):
+                    await self.manager.test_alias_push({**body, **invalid})
+            req.assert_not_awaited()
+            await self.manager.test_alias_push(body)
+            req.assert_awaited_once()
+            self.assertEqual(req.await_args.args[2], '/v2/groups/GR_01/messages')
+            payload = req.await_args.kwargs['json']
+            self.assertIn('【测试】', payload['markdown']['content'])
+            self.assertIn('qqbot-media://', payload['markdown']['content'])
+            self.assertNotIn('关闭别名推送', str(payload))
+            self.client.send_group_forward_msg.assert_not_awaited()
+            req.side_effect = qq.QQError(40034105)
+            with self.assertRaisesRegex(ManagementError, '机器人主动在群聊内发言'):
+                await self.manager.test_alias_push(body)
+
+    async def test_instance_filters_do_not_mix_bots_of_the_same_protocol(self):
+        from .test_qq_official import adapter, event, group_key, player_key
+        from ..libraries.maimaidx_activity import ActivityLog, usage_logged
+
+        other = SimpleNamespace(get_group_list=AsyncMock(return_value=[{'group_id': 300}]),
+                                get_login_info=AsyncMock(return_value={'user_id': 555}))
+        self.client.get_group_list = AsyncMock(return_value=[{'group_id': 200}])
+        self.plugin.context.platform_manager.platform_insts.extend([
+            SimpleNamespace(meta=lambda: SimpleNamespace(name='aiocqhttp', id='other'), get_client=lambda: other),
+            adapter('first')[0], adapter('second')[0]])
+        first, second = event(instance='first'), event(instance='second')
+        self.plugin.enabled_groups.update(['200', '300', group_key(first), group_key(second)])
+        for key, group in [('qq-test', '200'), ('other', '300'), ('first', group_key(first)), ('second', group_key(second))]:
+            data = await self.manager.groups({'platform': key})
+            self.assertEqual([(r['id'], r['targets']) for r in data['items']], [(group, [key])])
+            self.assertEqual(len(data['platforms']), 4)
+        await self.plugin.song_ranking_store.set_member('987:200', '200', 'A', joined=True)
+        await self.plugin.song_ranking_store.set_member('555:200', '300', 'B', joined=True)
+        await self.plugin.song_ranking_store.set_member(group_key(second), player_key(second), 'C', joined=True)
+        self.assertEqual((await self.list('rankings', platform='other'))['items'][0]['qq'], '300')
+        self.assertEqual((await self.list('rankings', platform='first'))['total'], 0)
+        self.assertEqual((await self.list('players', platform='qq-test'))['total'], 1)
+        self.assertEqual((await self.list('players', platform='other'))['total'], 0)
+        self.plugin.activity = ActivityLog(self.root / 'activity.json')
+        self.addAsyncCleanup(self.plugin.activity.shutdown)
+
+        @usage_logged
+        async def respond(plugin, event):
+            return True
+
+        await respond(self.plugin, first)
+        self.assertEqual((await self.list('players', platform='first', q=player_key(first)))['total'], 1)
+        self.assertEqual((await self.list('players', platform='second', q=player_key(first)))['total'], 0)
+        other.get_group_list.side_effect = OSError()
+        for key in ('other', 'unknown'):
+            with self.assertRaises(ManagementError):
+                await self.manager.groups({'platform': key})
+
+    async def test_onebot_sources_and_group_picker_use_real_memberships(self):
+        self.client.get_group_list = AsyncMock(return_value=[{'group_id': 200, 'group_name': '测试群'}])
+        other = SimpleNamespace(get_group_list=AsyncMock(return_value=[{'group_id': 300}]),
+                                get_login_info=AsyncMock(return_value={'user_id': 555}))
+        self.plugin.context.platform_manager.platform_insts.append(
+            SimpleNamespace(meta=lambda: SimpleNamespace(name='aiocqhttp', id='other'), get_client=lambda: other))
+        await self.plugin.song_ranking_store.set_member('987:200', '200', 'A', joined=True)
+        await self.plugin.song_ranking_store.set_member('555:300', '200', 'B', joined=True)
+        self.assertEqual((await self.list('players'))['items'][0]['adapters'], ['qq-test', 'other'])
+        activities = [{'bot': '987'}, {'bot': '555'}, {'bot': ''}]
+        await self.extra.label_activity(activities)
+        self.assertEqual([row.get('adapter') for row in activities], ['OneBot · qq-test', 'OneBot · other', None])
+        self.assertEqual({r['group']: r['adapters'] for r in (await self.list('rankings'))['items']},
+                         {'200': ['qq-test'], '300': ['other']})
+        self.assertEqual((await self.manager.groups({}))['items'][0]['adapters'], ['qq-test'])
+        data = await self.manager.arcades({'source': 'local', 'subscribed': '1', 'group': '300'})
+        self.assertEqual(data['total'], 0)
+        self.assertEqual(data['groups'], [
+            {'id': '200', 'name': '测试群', 'adapters': ['qq-test'], 'subscribed': True},
+            {'id': '300', 'name': '', 'adapters': ['other'], 'subscribed': False}])
+        all_groups = {'source': 'local', 'subscribed': '1'}
+        self.records[1].group = []
+        self.assertEqual((await self.manager.arcades(all_groups))['total'], 1)
+        self.assertEqual((await self.manager.arcades(dict(all_groups, platform='qq-test')))['total'], 1)
+        self.assertEqual((await self.manager.arcades(dict(all_groups, platform='other')))['total'], 0)
+        filtered = await self.list('rankings', scope='987:200')
+        self.assertEqual([r['group'] for r in filtered['items']], ['200'])
+        self.assertEqual({g['id']: g['name'] for g in filtered['meta']['groups']}, {'200': '测试群', '300': ''})
+        self.assertEqual((await self.list('rankings', scope='987:200', platform='other'))['total'], 0)
+        self.client.get_group_list.assert_awaited_once()
+
+    async def test_official_group_filters_keep_instances_separate(self):
+        from .test_qq_official import adapter, event, group_key, player_key
+
+        for index, name in enumerate(('first', 'second')):
+            self.plugin.context.platform_manager.platform_insts.append(adapter(name)[0])
+            e = event(instance=name, group='same_id')
+            self.records[index].group = [group_key(e)]
+            await self.plugin.song_ranking_store.set_member(group_key(e), player_key(e), 'A', joined=True)
+        result = await self.manager.arcades({'source': 'local', 'platform': 'second', 'subscribed': '1'})
+        self.assertEqual([item['id'] for item in result['items']], ['124'])
+        second = group_key(event(instance='second', group='same_id'))
+        result = await self.list('rankings', scope=second, platform='second')
+        self.assertEqual([g['id'] for g in result['meta']['groups']], [second])
+        self.assertEqual([row['scope'] for row in result['items']], [second])
+
+    async def test_openid_lookup_uses_the_selected_instance_without_activity(self):
+        from .test_qq_official import adapter, event, group_key, player_key
+
+        raw = 'Ab_9' * 8
+        for name in ('first', 'second'):
+            self.plugin.context.platform_manager.platform_insts.append(adapter(name)[0])
+        self.assertEqual((await self.manager.groups({'q': raw}))['total'], 0)
+        self.assertEqual((await self.list('players', q=raw))['total'], 0)
+        for name in ('first', 'second'):
+            e = event(instance=name, sender=raw, group=raw)
+            group = (await self.manager.groups({'q': raw, 'platform': name}))['items'][0]
+            self.assertEqual(group['id'], group_key(e))
+            self.assertEqual(group['targets'], [name])
+            players = await self.list('players', q=raw, platform=name)
+            self.assertEqual([p['id'] for p in players['items']], [player_key(e)])
+
+    async def test_alias_test_onebot_specific_group_and_disabled(self):
+        from ..command import mai_alias
+        from .test_qq_push import image
+
+        body = {'group': '200', 'platform': 'qq-test', 'confirm': '200',
+                'revision': self.manager.group_row('200')['revision']}
+        with patch.object(mai_alias, 'draw_music_info', AsyncMock(return_value=image())):
+            await self.manager.test_alias_push(body)
+            self.client.send_group_forward_msg.assert_awaited_once()
+            sent = self.client.send_group_forward_msg.await_args.kwargs
+            self.assertEqual(sent['group_id'], 200)
+            self.assertIn('【测试】', str(sent['messages']))
+            self.assertEqual(sent['messages'][1]['data']['content'][1]['type'], 'image')
+            self.manager.change_group({'id': '200', 'field': 'alias', 'enabled': False, 'revision': body['revision']})
+            body['revision'] = self.manager.group_row('200')['revision']
+            with self.assertRaises(ManagementError):
+                await self.manager.test_alias_push(body)
+            self.client.send_group_forward_msg.assert_awaited_once()
+
+    async def test_notice_routes_official_groups_only_to_their_adapter(self):
+        from .test_qq_official import event, group_key
+        from ..libraries import maimaidx_update_notice
+
+        official = SimpleNamespace(meta=lambda: SimpleNamespace(name='qq_official', id='official'))
+        self.plugin.context.platform_manager.platform_insts.append(official)
+        data = await self.list('notices')
+        self.assertEqual([p['value'] for p in data['meta']['platforms']], ['qq-test', 'official'])
+        with self.assertRaises(ManagementError):
+            await self.extra.change({'kind': 'notices', 'action': 'send', 'platform': 'official', 'group': '200',
+                                     'confirm': '200', 'revision': data['meta']['revision']})
+        group = group_key(event(instance='official'))
+        self.plugin.enabled_groups.add(group)
+        with patch.object(maimaidx_update_notice, 'send_official_notice', AsyncMock(return_value=True)) as send:
+            await self.extra.change({'kind': 'notices', 'action': 'send', 'platform': 'official', 'group': 'GR_01',
+                                     'confirm': 'GR_01', 'revision': data['meta']['revision']})
+            send.assert_awaited_once_with(official, group, data['meta']['preview'])
+        self.client.send_group_forward_msg.assert_not_awaited()
 
     async def test_notice_preview_does_not_send_and_manual_send_requires_enabled_group(self):
         data = await self.list('notices')

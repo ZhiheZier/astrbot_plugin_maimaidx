@@ -24,6 +24,8 @@ from ..libraries.maimaidx_player_score import (
     rise_score_data,
 )
 from ..libraries.maimaidx_update_table import update_plate_table, update_rating_table
+from ..libraries.maimaidx_platform import is_official
+from .permissions import bot_admin
 
 
 PLATE_TABLE_PATTERN = re.compile(
@@ -83,8 +85,7 @@ def parse_plate_progress_request(message: str):
 
 async def update_table_handler(event: AstrMessageEvent, superusers: list = None):
     """更新定数表命令处理"""
-    sender_id = event.get_sender_id()
-    if superusers and str(sender_id) not in superusers:
+    if (superusers or is_official(event)) and not bot_admin(event, superusers):
         yield event.plain_result('仅允许管理员执行此操作')
         return
     
@@ -95,8 +96,7 @@ async def update_table_handler(event: AstrMessageEvent, superusers: list = None)
 
 async def update_plate_handler(event: AstrMessageEvent, superusers: list = None):
     """更新完成表命令处理"""
-    sender_id = event.get_sender_id()
-    if superusers and str(sender_id) not in superusers:
+    if (superusers or is_official(event)) and not bot_admin(event, superusers):
         yield event.plain_result('仅允许管理员执行此操作')
         return
     

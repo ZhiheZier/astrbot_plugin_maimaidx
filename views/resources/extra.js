@@ -2,6 +2,7 @@ import {enhanceSelects} from './select.js';
 import {renderPagination} from './pagination.js';
 import {copyText} from './clipboard.js';
 import {showNotice} from './notice.js';
+import {displayId, robotFilter, robotLabel, robotQuery} from './protocol.js';
 
 const $ = id => document.getElementById(id);
 const bridge = window.AstrBotPluginView || window.AstrBotPluginPage;
@@ -9,6 +10,7 @@ const titles = {mappings: '机台映射', players: '玩家设置', rankings: '�
 let kind = 'mappings', page = 1, state = null, busy = false, generation = 0, timer = null, renderedKind = '';
 let selected = null, editorRevision = '', dialogKind = '';
 let maintenanceKind = 'mappings';
+const protocols = {players: 'all', rankings: 'all'};
 
 function node(tag, className = '', text) {const item = document.createElement(tag); item.className = className; if (text !== undefined) item.textContent = text; return item;}
 function button(icon, label, handler, compact = false) {
@@ -32,7 +34,9 @@ async function ask(title, detail, expected) {
 }
 function dialog(title) {message('', false, true); $('extra-dialog-title').textContent = title; $('extra-editor').replaceChildren(); if (!$('extra-dialog').open) $('extra-dialog').showModal();}
 function controlsDisabled(value) {
-  for (const item of document.querySelectorAll('#pane-more button, #pane-more input, #pane-more select, #extra-editor button, #extra-editor input, #extra-editor select')) item.disabled = value;
+  for (const item of document.querySelectorAll('#pane-more button, #pane-more input, #pane-more select, #extra-editor button, #extra-editor input, #extra-editor select')) {
+    item.disabled = value || item.hasAttribute('data-quota-idle');
+  }
   if (!value && $('player-unbind-official')) $('player-unbind-official').disabled = !selected?.official_user_id;
 }
 
@@ -54,13 +58,33 @@ async function destructive(row, action, expected, description, extra = {}) {
 }
 function appendCell(row, title, value) {const cell = node('td'); cell.dataset.label = title; cell.append(value instanceof Node ? value : document.createTextNode(String(value ?? '—'))); row.append(cell);}
 
+function quotaCell(row, action, label) {
+  const usage = row[action];
+  const cell = node('div', 'quota-value');
+  const detail = usage.remaining ? `冷却剩余 ${usage.remaining} 秒` : '无冷却';
+  const value = content(`今日 ${usage.count} / ${usage.daily_limit || '不限'}`, detail);
+  if (usage.day) value.title = `记录日 ${usage.day}`;
+  cell.append(value);
+  const target = row.name ? `${row.name}（${shortId(row).textContent}）` : shortId(row).textContent;
+  const reset = button('refresh-cw', `重置${label}额度`, () => destructive(
+    {id: row.id, revision: usage.revision}, action, '重置额度',
+    `重置「${target}」的${label}次数与冷却？另一项额度不变。`), true);
+  if (!usage.revision || (usage.count === 0 && usage.remaining === 0)) {
+    reset.disabled = true;
+    reset.dataset.quotaIdle = '';
+    reset.title = '今日未使用且无冷却，无需重置';
+  }
+  cell.append(reset);
+  return cell;
+}
+
 function renderTable(data) {
   $('extra-head').closest('table').dataset.kind = kind;
   const columns = {
-    mappings: ['映射', '目标', '机台别名', '操作'], players: ['QQ', '查询设置', '授权状态', '操作'],
-    rankings: ['玩家', '机器人 / 群', '参与状态', '操作'], pc: ['玩家快照', '更新时间', '成绩记录', '操作'],
+    mappings: ['映射', '目标', '机台别名', '操作'], players: ['玩家标识', '游戏 userId', '查询设置', '授权状态', '操作'],
+    rankings: ['玩家标识', '群标识', '参与状态', '操作'], pc: ['玩家快照', '更新时间', '成绩记录', '操作'],
     cache: ['缓存文件', '大小', '更新时间', '操作'], notices: ['版本', '更新摘要', '状态', '操作'],
-    limits: ['身份记录', '操作', '使用与冷却', '操作'],
+    limits: ['游戏名 / 身份记录', '官方取数', '查分器上传'],
   }[kind];
   const header = node('tr'); for (const name of columns) header.append(node('th', '', name)); $('extra-head').replaceChildren(header);
   const body = $('extra-body'); body.replaceChildren();
@@ -74,11 +98,13 @@ function renderTable(data) {
       const authorization = node('div', 'player-authorization');
       authorization.append(node('div', '', `水鱼：${row.df_cached ? '短期缓存可用' : row.df_configured ? '待主动检测' : '应用未配置'}`),
         node('div', '', `落雪：${row.lxns_bound ? '已存本地授权' : '无本地授权'}`));
-      values = [content(row.id, row.official_user_id ? `游戏 userId：${row.official_user_id}` : '未绑定游戏账号'), content(row.service === 'Diving-Fish' ? '水鱼查分器' : '落雪查分器', row.theme), authorization];
+      const player = content(displayId(row.id), robotLabel(row.id, data.meta.platforms, row.adapters));
+      values = [player, row.official_user_id || node('span', 'cell-detail', '未绑定'),
+        content(row.service === 'Diving-Fish' ? '水鱼查分器' : '落雪查分器', row.theme), authorization];
       actions.append(button('pencil', '编辑玩家设置', () => editPlayer(row), true));
     } else if (kind === 'rankings') {
-      values = [content(row.name || '未记录昵称', `QQ ${row.qq}`), row.scope.replace(':', ' / '), '自愿加入'];
-      actions.append(button('trash', '移出排行榜', () => destructive(row, 'remove', '移出排行榜', `移除 ${row.name || row.qq} 在 ${row.scope} 的参与记录？`, {scope: row.scope, qq: row.qq}), true));
+      values = [displayId(row.qq), content(displayId(row.group), robotLabel(row.group, data.meta.platforms, row.adapters)), '自愿加入'];
+      actions.append(button('trash', '移出排行榜', () => destructive(row, 'remove', '移出排行榜', `移除玩家 ${displayId(row.qq)} 在群 ${displayId(row.group)} 的参与记录？`, {scope: row.scope, qq: row.qq}), true));
     } else if (kind === 'pc') {
       const title = content(row.name); title.append(shortId(row)); values = [title, time(row.updated_at), row.valid ? `${row.count} 条` : '文件异常'];
       const view = button('search', '查看快照成绩', () => viewPC(row), true); view.disabled = !row.valid;
@@ -96,10 +122,12 @@ function renderTable(data) {
       actions.append(validate);
       if (row.clearable) actions.append(button('trash', '清理派生缓存', () => destructive(row, 'clear', '清理派生缓存', `删除 ${row.name}？原始离线缓存和图片素材保留。`), true));
     } else {
-      values = [shortId(row), row.action === 'fetch' ? '官方取数' : '查分器上传', content(`今日 ${row.count} / ${row.daily_limit || '不限'}`, `剩余冷却 ${row.remaining} 秒 · 记录日 ${row.day}`)];
-      actions.append(button('refresh-cw', '重置额度', () => destructive(row, row.action, '重置额度', '重置此身份所选操作的每日次数与冷却？不会清理其他身份。'), true));
+      const title = content(row.name || '暂无游戏名'); title.append(shortId(row));
+      values = [title, quotaCell(row, 'fetch', columns[1]), quotaCell(row, 'upload', columns[2])];
     }
-    values.forEach((value, index) => appendCell(tr, columns[index], value)); appendCell(tr, columns[3], actions); body.append(tr);
+    values.forEach((value, index) => appendCell(tr, columns[index], value));
+    if (kind !== 'limits') appendCell(tr, columns.at(-1), actions);
+    body.append(tr);
   }
   if (!data.items.length) {const tr = node('tr'); const cell = node('td', 'empty-cell', '暂无匹配记录'); cell.colSpan = columns.length; tr.append(cell); body.append(tr);}
 }
@@ -145,16 +173,39 @@ function renderMeta(data) {
       dialogKind = ''; selected = null; dialog(`v${current.current} · 完整通知预览`);
       $('extra-editor').append(node('pre', 'extra-preview notice-full-preview', data.meta.preview));
     }));
-    const form = node('form', 'manage-toolbar'); form.append(selectField('OneBot 平台', 'notice-platform', data.meta.platforms || [], ''), field('目标群号', 'notice-group'));
+    const form = node('form', 'manage-toolbar'); form.append(selectField('发送平台', 'notice-platform', data.meta.platforms || [], ''), field('群号或群 OpenID', 'notice-group'));
     const send = button('upload', '发送到指定群', async () => {
       const group = $('notice-group').value.trim();
-      const answer = await ask('发送版本通知', `向群 ${group} 发送当前版本更新内容？仅允许已明确开启舞萌功能的群。请输入群号确认。`, group);
-      if (answer !== null && await post({action: 'send', group, platform: $('notice-platform').value, confirm: answer, revision: state.meta.revision})) await load();
-    }); send.disabled = !data.meta.platforms?.length; form.append(send); form.addEventListener('submit', event => event.preventDefault()); section.append(form);
-    if (data.meta.audit?.length) {const list = node('div', 'extra-audit'); for (const log of [...data.meta.audit].reverse()) list.append(node('div', '', `${time(log.at)} · ${log.platform} / ${log.group} · ${log.status === 'success' ? '已发送' : '未确认'}`)); section.append(list);}
+      const platform = $('notice-platform');
+      const answer = await ask('发送版本通知', `使用 ${platform.selectedOptions[0].textContent} 向群 ${group} 发送当前版本更新内容？请输入群号或群 OpenID 确认。`, group);
+      if (answer !== null && await post({action: 'send', group, platform: platform.value, confirm: answer, revision: state.meta.revision})) await load();
+    }); form.append(send); form.addEventListener('submit', event => event.preventDefault());
+    if (data.meta.platforms?.length) section.append(form);
+    if (data.meta.audit?.length) {
+      const list = node('div', 'extra-audit');
+      for (const log of [...data.meta.audit].reverse()) {
+        const label = data.meta.platforms.find(p => p.value === log.platform)?.label || log.platform;
+        list.append(node('div', '', `${time(log.at)} · ${label} / ${displayId(log.group)} · ${log.status === 'success' ? '已发送' : '未确认'}`));
+      }
+      section.append(list);
+    }
     meta.append(section);
   }
   const job = data.job; $('extra-job').hidden = kind !== 'cache' || !job || job.phase === 'idle'; $('extra-job').textContent = job?.message || '';
+}
+
+function rankingGroups(meta) {
+  const select = $('ranking-group');
+  const current = select.value;
+  const options = [new Option('全部群', '')];
+  for (const group of meta.groups || []) {
+    const id = displayId(group.id);
+    const name = group.name ? `${group.name}（${id}）` : id;
+    const source = protocols.rankings === 'all' ? ' · ' + robotLabel(group.id, meta.platforms, group.adapters) : '';
+    options.push(new Option(name + source, group.scope));
+  }
+  select.replaceChildren(...options);
+  if (options.some(o => o.value === current)) select.value = current;
 }
 
 async function load() {
@@ -162,24 +213,45 @@ async function load() {
   const current = ++generation; clearTimeout(timer);
   if (renderedKind !== kind) {
     renderedKind = kind; state = null;
+    $('extra-protocol').hidden = !(kind in protocols);
+    $('ranking-group-filter').hidden = kind !== 'rankings';
+    $('ranking-group').replaceChildren(new Option('全部群', ''));
+    if (kind in protocols) robotFilter($('extra-robot'), [], 'all', changeRobot);
     $('extra-title').textContent = titles[kind]; $('extra-head').replaceChildren(); $('extra-body').replaceChildren();
     $('extra-actions').replaceChildren(); $('extra-meta').replaceChildren(); $('extra-pages').replaceChildren(); $('extra-pages-top').replaceChildren();
     $('extra-pages').hidden = true; $('extra-pages-top').hidden = true;
     $('extra-add').hidden = true; $('extra-source-label').hidden = kind !== 'mappings'; $('extra-search').hidden = ['cache', 'tunnel'].includes(kind);
     $('extra-table-wrap').hidden = kind === 'tunnel';
-    const placeholders = {mappings: '映射 / 机台别名 / ID', players: 'QQ 号', rankings: '玩家昵称 / QQ / 群号', pc: '玩家昵称 / 快照编号', limits: '身份记录编号', notices: '版本号 / 更新内容'};
+    const placeholders = {mappings: '映射 / 机台别名 / ID', players: 'QQ 号或玩家 OpenID', rankings: '玩家 / 群号 / OpenID', pc: '玩家昵称 / 快照编号', limits: '游戏名 / 身份记录编号', notices: '版本号 / 更新内容'};
     $('extra-q').placeholder = placeholders[kind] || '';
     $('extra-q').setAttribute('aria-label', placeholders[kind] || '搜索管理记录');
     $('extra-search').dataset.kind = kind;
     $('extra-limit-settings').hidden = true;
   }
   try {
-    const data = await bridge.apiGet('manage/extra', {kind, q: kind === 'cache' ? '' : $('extra-q').value.trim(), source: $('extra-source').value, page});
+    const scope = kind === 'rankings' ? $('ranking-group').value : '';
+    const data = await bridge.apiGet('manage/extra', {kind, q: kind === 'cache' ? '' : $('extra-q').value.trim(),
+      source: $('extra-source').value, ...robotQuery(protocols[kind] || 'all'), ...(scope ? {scope} : {}), page});
     if (current !== generation) return;
     if (!Array.isArray(data.items)) throw new Error('管理模块尚未就绪，请重载插件。');
+    if (kind in protocols) robotFilter($('extra-robot'), data.meta.platforms, protocols[kind], changeRobot);
+    if (kind === 'rankings') {
+      rankingGroups(data.meta);
+      if (scope && !$('ranking-group').value) {page = 1; return load();}
+    }
     state = data; page = data.page; renderRows(data); renderMeta(data); enhanceSelects();
     if (kind === 'cache' && data.job?.phase === 'running') timer = setTimeout(load, 1500);
-  } catch (error) {message(error.message || '读取管理数据失败。');}
+  } catch (error) {if (current === generation) message(error.message || '读取管理数据失败。');}
+}
+
+function changeRobot(value) {
+  protocols[kind] = value;
+  if (kind === 'rankings') $('ranking-group').replaceChildren(new Option('全部群', ''));
+  page = 1;
+  $('extra-body').replaceChildren();
+  $('extra-pages').replaceChildren();
+  $('extra-pages-top').replaceChildren();
+  load();
 }
 
 function renderTunnel(environment, target) {
@@ -231,27 +303,67 @@ function renderTunnel(environment, target) {
 
 function editMapping(row = null) {
   selected = row; dialogKind = 'mappings'; editorRevision = state.meta.revision; dialog(row ? '编辑机台映射' : '添加机台映射');
-  const source = $('extra-source').value, form = node('form', 'extra-editor-form');
-  form.append(field(source === 'local' ? '本地机厅 ID' : '云端店铺 ID', 'mapping-local', row?.local || ''), field('机台别名', 'mapping-alias', row?.alias || ''));
-  const shop = field('云端店铺 ID', 'mapping-shop', row?.shop || ''); shop.hidden = source !== 'local';
-  form.append(shop, field('gameId', 'mapping-game', row?.game || ''));
-  const lookup = node('div', 'extra-lookup'); const actions = node('div', 'extra-editor-actions');
-  actions.append(button('search', '查询店铺机台', async () => {
+  const source = $('extra-source').value, local = source === 'local';
+  const form = node('form', 'extra-editor-form mapping-form');
+  const shopRow = node('div', 'mapping-shop-row');
+  if (local) shopRow.append(field('本地机厅 ID', 'mapping-local', row?.local || ''));
+  const shop = field('云端店铺 ID', local ? 'mapping-shop' : 'mapping-local', row?.shop || '');
+  const shopId = shop.querySelector('input');
+  const lookup = node('div', 'extra-lookup');
+  lookup.setAttribute('aria-live', 'polite');
+  const game = field('机台 ID（gameId）', 'mapping-game', row?.game || '');
+  const alias = field('机台别名', 'mapping-alias', row?.alias || '');
+  const gameId = game.querySelector('input');
+  if (local) {
+    gameId.placeholder = '可选';
+    alias.querySelector('input').placeholder = '可选';
+  }
+  const search = button('search', '查询店铺机台', async () => {
+    const id = shopId.value.trim();
+    search.disabled = true;
+    message('', false, true);
+    lookup.replaceChildren(node('div', 'cell-detail', '正在查询…'));
     try {
-      const data = await bridge.apiGet('manage/detail', {kind: 'mappings', shop: $(source === 'local' ? 'mapping-shop' : 'mapping-local').value.trim()});
+      const data = await bridge.apiGet('manage/detail', {kind: 'mappings', shop: id});
+      if (!form.isConnected || id !== shopId.value.trim()) return;
       lookup.replaceChildren(node('h3', '', data.name));
-      for (const item of data.items) {const line = node('div', 'extra-lookup-row'); line.append(content(`${item.name} ${item.version}`, `gameId ${item.id} · 数量 ${item.quantity}`), button('plus', '选择机台', () => {$('mapping-game').value = item.id;})); lookup.append(line);}
-    } catch (error) {message(error.message, false, true);}
-  }));
+      if (!data.items.length) lookup.append(node('div', 'cell-detail', '暂无机台记录'));
+      for (const item of data.items) {
+        const line = node('div', 'extra-lookup-row');
+        line.append(content(`${item.name} ${item.version}`, `gameId ${item.id} · 数量 ${item.quantity}`),
+          button('plus', '选择机台', () => {
+            gameId.value = item.id;
+            lookup.replaceChildren();
+            alias.querySelector('input').focus();
+          }));
+        lookup.append(line);
+      }
+    } catch (error) {
+      if (form.isConnected && id === shopId.value.trim()) {
+        lookup.replaceChildren(); message(error.message, false, true);
+      }
+    } finally {search.disabled = false;}
+  });
+  shopId.addEventListener('input', () => lookup.replaceChildren());
+  shopRow.append(shop, search);
+  form.append(shopRow, lookup, game, alias);
+  for (const input of form.querySelectorAll('input:not(#mapping-alias)')) input.inputMode = 'numeric';
   const save = button('save', '保存映射', async () => {
+    save.disabled = true;
     const result = await post({kind: 'mappings', action: 'save', source, id: selected?.id, revision: editorRevision,
-      local: $('mapping-local').value.trim(), alias: $('mapping-alias').value.trim(), shop: $('mapping-shop').value.trim(), game: $('mapping-game').value.trim()}, true);
+      local: $('mapping-local').value.trim(), alias: $('mapping-alias').value.trim(), shop: shopId.value.trim(), game: gameId.value.trim()}, true);
+    save.disabled = false;
     if (result) {$('extra-dialog').close(); dialogKind = ''; await load();}
-  }); actions.append(save); form.append(actions, lookup); form.addEventListener('submit', event => {event.preventDefault(); save.click();}); $('extra-editor').append(form);
+  });
+  save.className = 'primary';
+  $('extra-editor-close').after(save);
+  $('extra-dialog').addEventListener('close', () => save.remove(), {once: true});
+  form.addEventListener('submit', event => {event.preventDefault(); save.click();});
+  $('extra-editor').append(form);
 }
 
 function editPlayer(row) {
-  selected = row; dialogKind = 'players'; dialog(`玩家 ${row.id}`);
+  selected = row; dialogKind = 'players'; dialog(`玩家 ${displayId(row.id)}`);
   const status = node('div', 'extra-readonly');
   const updateStatus = item => {
     status.replaceChildren(node('span', '', `水鱼：${item.df_cached ? '短期缓存可用' : item.df_configured ? '待主动检测' : '应用未配置'}`),
@@ -263,7 +375,7 @@ function editPlayer(row) {
   const services = state.meta.services.map(item => ({...item, label: item.value === 'Diving-Fish' ? '水鱼查分器' : item.value === 'Lxns-Network' ? '落雪查分器' : item.label}));
   form.append(selectField('数据源', 'player-service', services, row.service), selectField('绘图主题', 'player-theme', state.meta.themes, row.theme));
   async function action(name, expected) {
-    const description = name === 'unbind_official' ? `解绑 QQ ${row.id} 的游戏账号？查分器授权和本地快照保留；再次更新可重新绑定，旧快照不能直接重传。` : `对 QQ ${row.id} 执行「${expected}」？不会撤销查分器服务端授权。`;
+    const description = name === 'unbind_official' ? `解绑 玩家 ${displayId(row.id)} 的游戏账号？查分器授权和本地快照保留；再次更新可重新绑定，旧快照不能直接重传。` : `对 玩家 ${displayId(row.id)} 执行「${expected}」？不会撤销查分器服务端授权。`;
     const answer = expected ? await ask(expected, description, expected) : '';
     if (answer === null) return;
     const result = await post({kind: 'players', action: name, id: row.id, revision: selected.revision, confirm: answer,
@@ -342,6 +454,7 @@ for (const [value, title] of Object.entries(titles).filter(([value]) => value !=
   $('extra-tabs').append(item);
 }
 $('extra-search').addEventListener('submit', event => {event.preventDefault(); page = 1; load();});
+$('ranking-group').addEventListener('change', () => {page = 1; load();});
 $('extra-limit-settings').addEventListener('click', editLimitSettings);
 $('extra-source').addEventListener('change', () => {page = 1; load();}); $('extra-refresh').addEventListener('click', load);
 $('extra-add').addEventListener('click', () => editMapping());

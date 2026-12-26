@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass, field
 
 from .maimaidx_user import ServiceName
+from .maimaidx_platform import identity
 
 
 @dataclass
@@ -21,9 +22,7 @@ class PendingBindings:
 
     @staticmethod
     def key(event) -> tuple[str, str, str]:
-        platform = event.get_platform_id() if hasattr(event, 'get_platform_id') else ''
-        bot = event.get_self_id() if hasattr(event, 'get_self_id') else ''
-        return str(platform), str(bot), str(event.get_sender_id())
+        return identity(event)
 
     def active(self, key) -> dict[ServiceName, PendingBinding]:
         now = time.monotonic()

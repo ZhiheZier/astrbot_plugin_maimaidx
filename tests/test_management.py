@@ -87,7 +87,7 @@ class ManagementTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.manager.group_row('300')['effective']['maimai'])
         self.plugin.config['maimaidxwhitelist'] = True
         self.assertFalse(self.manager.group_row('300')['effective']['maimai'])
-        data = self.manager.groups({'q': '300'})
+        data = await self.manager.groups({'q': '300'})
         self.assertEqual([item['id'] for item in data['items']], ['300'])
         self.assertFalse(data['items'][0]['maimai'])
         self.group_change('maimai', True, '300')
@@ -108,6 +108,25 @@ class ManagementTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(store.ManagementError):
             self.group_change('maimai', False)
         self.assertEqual(self.plugin.data_file.read_text(), '{broken')
+
+    async def test_official_and_numeric_subscriptions_survive_roundtrip(self):
+        group = 'qg_0123456789abcdef_GROUP_1'
+        self.group_change('maimai', True, group)
+        self.assertEqual((await self.manager.groups({'q': group}))['items'][0]['id'], group)
+        self.assertTrue(self.manager.group_row(group)['effective']['alias'])
+        self.group_change('alias', False, group)
+        self.assertFalse(self.manager.group_row(group)['effective']['alias'])
+        self.group_change('alias', True, group)
+        self.assertTrue(self.manager.group_row(group)['effective']['alias'])
+        await self.arcade_change('subscribe', group='300', enabled=True)
+        await self.arcade_change('subscribe', group=group, enabled=True)
+        await self.arcade_change('alias', group=group, aliases=['新店'])
+        record = arcades.Arcade.model_validate_json(self.records[0].model_dump_json())
+        self.assertIn(300, record.group)
+        self.assertIn(group, record.group)
+        self.assertNotIn('新店', record.aliases_for('300'))
+        self.assertIn('新店', record.aliases_for(group))
+        self.assertTrue(self.manager.arcade_row(record, 'local', group)['subscribed'])
 
     async def test_arcade_subscriptions_alias_scope_and_conflict(self):
         await self.arcade_change('subscribe', group='300', enabled=True)
@@ -216,7 +235,7 @@ class ManagementTest(unittest.IsolatedAsyncioTestCase):
         request = SimpleNamespace(username=None, query={}, json=AsyncMock(return_value={}))
         with patch.object(web, 'request', request):
             for method in ('groups', 'change_group', 'arcades', 'change_arcade', 'songs', 'change_song_alias', 'manage_status',
-                           'extra_list', 'extra_change', 'extra_detail', 'activity'):
+                           'extra_list', 'extra_change', 'extra_detail', 'activity', 'test_alias_push'):
                 self.assertEqual((await getattr(api, method)()).status_code, 401)
             request.username = 'admin'
             self.assertEqual((await api.groups()).status_code, 200)
